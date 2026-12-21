@@ -47,6 +47,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/upload/url", s.handleUploadURL)
 	mux.HandleFunc("/api/v1/dl", s.handleDownload)
 	mux.HandleFunc("/api/v1/raw", s.handleRaw)
+ mux.HandleFunc("/api/v1/web/", s.handleWebPreview)
+
 
 	mux.HandleFunc("/api/v1/view/meta", s.handleViewMeta)
 	mux.HandleFunc("/api/v1/editor/read", s.handleEditorRead)
