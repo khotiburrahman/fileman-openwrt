@@ -1,95 +1,17 @@
 package sec
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
 )
-
-func CleanRel(p string) string {
-	p = strings.ReplaceAll(p, "\x00", "")
-	p = strings.ReplaceAll(p, "\\", "/")
-	p = strings.TrimSpace(p)
-	p = strings.Trim(p, "/")
-	if p == "" {
-		return ""
-	}
-	c := path.Clean("/" + p)
-	c = strings.TrimPrefix(c, "/")
-	if c == "." || c == ".." {
-		return ""
-	}
-	return c
-}
-
-func Resolve(root, rel string) (string, string, error) {
-	absRoot := filepath.Clean(root)
-	clean := CleanRel(rel)
-	target := filepath.Join(absRoot, filepath.FromSlash(clean))
-	sep := string(filepath.Separator)
-	if absRoot != sep && target != absRoot && !strings.HasPrefix(target, absRoot+sep) {
-		return "", "", errors.New("path outside root")
-	}
-	return target, clean, nil
-}
-
-func ParentRel(rel string) (string, bool) {
-	c := CleanRel(rel)
-	if c == "" {
-		return "", false
-	}
-	d := path.Dir(c)
-	if d == "." || d == "/" {
-		return "", true
-	}
-	return d, true
-}
-
-func ValidName(name string) bool {
-	if name == "" || name == "." || name == ".." {
-		return false
-	}
-	return !strings.ContainsAny(name, "/\\\x00")
-}
-
-func AllowedExt(filename string, allowed []string) bool {
-	if len(allowed) == 0 {
-		return true
-	}
-	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(filename), "."))
-	for _, a := range allowed {
-		a = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(a), "."))
-		if a != "" && ext == a {
-			return true
-		}
-	}
-	return false
-}
-
-func IsExcluded(name string, excludes []string) bool {
-	if len(excludes) == 0 {
-		return false
-	}
-	low := strings.ToLower(name)
-	for _, pat := range excludes {
-		pat = strings.ToLower(strings.TrimSpace(pat))
-		if pat == "" {
-			continue
-		}
-		if low == pat {
-			return true
-		}
-		if ok, _ := filepath.Match(pat, low); ok {
-			return true
-		}
-	}
-	return false
-}
 
 var blockedPorts = map[int]bool{
 	22:   true,
@@ -98,53 +20,166 @@ var blockedPorts = map[int]bool{
 	3306: true,
 }
 
-func ValidateFetchURL(raw string) (*url.URL, error) {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return nil, errors.New("invalid URL")
+func CleanRel(rel string) string {
+	rel = strings.ReplaceAll(rel, "\\", "/")
+	rel = strings.TrimSpace(rel)
+	rel = strings.TrimPrefix(rel, "/")
+	if rel == "" {
+		return ""
 	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return nil, errors.New("only http/https URLs allowed")
+	cleaned := path.Clean("/" + rel)
+	cleaned = strings.TrimPrefix(cleaned, "/")
+	if cleaned == "." {
+		return ""
 	}
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if host == "" {
-		return nil, errors.New("missing host")
+	return cleaned
+}
+
+func ResolvePath(root, rel string) (absPath string, cleanRel string, err error) {
+	if strings.ContainsRune(rel, 0) {
+		return "", "", errors.New("path mengandung karakter null")
 	}
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
-		return nil, errors.New("URL host is not allowed")
+	rootClean := filepath.Clean(root)
+	cleanRel = CleanRel(rel)
+	joined := rootClean
+	if cleanRel != "" {
+		joined = filepath.Join(rootClean, filepath.FromSlash(cleanRel))
 	}
-	if portStr := u.Port(); portStr != "" {
-		p, err := strconv.Atoi(portStr)
-		if err != nil || blockedPorts[p] {
-			return nil, fmt.Errorf("port %s is not allowed", portStr)
+	absPath = filepath.Clean(joined)
+
+	if !isWithin(rootClean, absPath) {
+		return "", "", errors.New("akses keluar root_path ditolak")
+	}
+	if rootClean != string(os.PathSeparator) {
+		resolved := absPath
+		if r, e := filepath.EvalSymlinks(absPath); e == nil {
+			resolved = r
+		} else if parent := filepath.Dir(absPath); parent != absPath {
+			if pr, pe := filepath.EvalSymlinks(parent); pe == nil {
+				resolved = filepath.Join(pr, filepath.Base(absPath))
+			}
+		}
+		rootResolved := rootClean
+		if rr, e := filepath.EvalSymlinks(rootClean); e == nil {
+			rootResolved = rr
+		}
+		if !isWithin(rootResolved, resolved) {
+			return "", "", errors.New("symlink keluar root_path ditolak")
 		}
 	}
+	return absPath, cleanRel, nil
+}
+
+func JoinUnder(baseDir, member string) (string, error) {
+	if strings.ContainsRune(member, 0) {
+		return "", errors.New("nama entri tidak valid")
+	}
+	m := strings.ReplaceAll(member, "\\", "/")
+	m = strings.TrimPrefix(m, "/")
+	cleaned := path.Clean("/" + m)
+	cleaned = strings.TrimPrefix(cleaned, "/")
+	if cleaned == "" || cleaned == "." || strings.HasPrefix(cleaned, "..") {
+		return "", errors.New("entri arsip tidak aman")
+	}
+	dst := filepath.Clean(filepath.Join(baseDir, filepath.FromSlash(cleaned)))
+	if !isWithin(filepath.Clean(baseDir), dst) {
+		return "", errors.New("jalur arsip keluar target")
+	}
+	return dst, nil
+}
+
+func ValidateName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == ".." {
+		return "", errors.New("nama file/folder tidak valid")
+	}
+	if strings.ContainsAny(name, "/\\") || strings.ContainsRune(name, 0) {
+		return "", errors.New("nama tidak boleh mengandung slash atau null")
+	}
+	return name, nil
+}
+
+func ExtAllowed(name string, allowed []string) bool {
+	if len(allowed) == 0 {
+		return true
+	}
+	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(name), "."))
+	for _, a := range allowed {
+		if strings.ToLower(strings.TrimPrefix(strings.TrimSpace(a), ".")) == ext {
+			return true
+		}
+	}
+	return false
+}
+
+func ValidateRemoteURL(ctx context.Context, raw string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, fmt.Errorf("URL tidak valid: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return nil, errors.New("hanya mendukung URL http:// atau https://")
+	}
+	host := u.Hostname()
+	if host == "" {
+		return nil, errors.New("host URL kosong")
+	}
+	portNum := 80
+	if scheme == "https" {
+		portNum = 443
+	}
+	if p := u.Port(); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
+			return nil, errors.New("port URL tidak valid")
+		}
+		portNum = n
+	}
+	if blockedPorts[portNum] {
+		return nil, fmt.Errorf("port %d diblokir", portNum)
+	}
+	lowerHost := strings.ToLower(host)
+	if lowerHost == "localhost" || strings.HasSuffix(lowerHost, ".localhost") {
+		return nil, errors.New("akses ke localhost diblokir")
+	}
 	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsLoopback() || ip.IsUnspecified() {
-			return nil, errors.New("loopback address is not allowed")
+		if isBlockedIP(ip) {
+			return nil, errors.New("alamat IP tujuan diblokir")
 		}
 		return u, nil
 	}
-	if ips, err := net.LookupIP(host); err == nil {
-		for _, ip := range ips {
-			if ip.IsLoopback() || ip.IsUnspecified() {
-				return nil, errors.New("host resolves to loopback address")
-			}
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, fmt.Errorf("gagal resolve host: %w", err)
+	}
+	for _, ip := range ips {
+		if isBlockedIP(ip.IP) {
+			return nil, errors.New("host mengarah ke IP yang diblokir")
 		}
 	}
 	return u, nil
 }
 
-func CheckArchiveEntry(destDir, entryName string) (string, error) {
-	clean := CleanRel(entryName)
-	if clean == "" {
-		return "", errors.New("empty archive entry")
+func isBlockedIP(ip net.IP) bool {
+	return ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast()
+}
+
+func isWithin(root, target string) bool {
+	if root == string(os.PathSeparator) {
+		return strings.HasPrefix(target, string(os.PathSeparator))
 	}
-	absDest := filepath.Clean(destDir)
-	target := filepath.Join(absDest, filepath.FromSlash(clean))
-	sep := string(filepath.Separator)
-	if absDest != sep && target != absDest && !strings.HasPrefix(target, absDest+sep) {
-		return "", fmt.Errorf("unsafe archive path: %s", entryName)
+	if target == root {
+		return true
 	}
-	return target, nil
+	return strings.HasPrefix(target, root+string(os.PathSeparator))
+}
+
+func IsExcluded(name string, excludes []string) bool {
+	for _, ex := range excludes {
+		if ex == name {
+			return true
+		}
+	}
+	return false
 }
