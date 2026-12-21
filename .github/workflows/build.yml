@@ -1,0 +1,59 @@
+name: Build OpenWrt ARM64
+
+on:
+  workflow_dispatch:
+    inputs:
+      use_upx:
+        description: "Kompres biner dengan UPX (lebih kecil)"
+        required: false
+        type: boolean
+        default: true
+      target_arch:
+        description: "Arsitektur target"
+        required: false
+        type: choice
+        default: arm64
+        options:
+          - arm64
+          - amd64
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Verify code
+        run: go vet ./...
+
+      - name: Build static binary
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: ${{ github.event.inputs.target_arch || 'arm64' }}
+        run: |
+          mkdir -p dist
+          go build -trimpath -ldflags="-s -w" -o dist/fileman-openwrt ./cmd/server
+          ls -lh dist/fileman-openwrt
+
+      - name: Compress with UPX
+        if: ${{ github.event.inputs.use_upx }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y upx-ucl
+          upx --best --lzma dist/fileman-openwrt
+          ls -lh dist/fileman-openwrt
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fileman-openwrt-linux-${{ github.event.inputs.target_arch || 'arm64' }}
+          path: |
+            dist/fileman-openwrt
+            deploy/fileman-openwrt.init
+            deploy/config.example.json
