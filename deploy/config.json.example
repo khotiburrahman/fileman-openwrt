@@ -10,5 +10,8 @@
   "chunk_size": 2000000,
   "allowed_file_ext": [],
   "allowed_upload_ext": [],
-  "exclude_items": []
+  "exclude_items": [],
+  "enable_web_preview": true,
+  "php_bin": "",
+  "web_preview_ext": ["html", "htm", "php", "svg"]
 }
