@@ -314,6 +314,13 @@ func (s *Server) handleRaw(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) handleWebPreview(w http.ResponseWriter, r *http.Request) {
+	rel := strings.TrimPrefix(r.URL.Path, "/api/v1/web/")
+	if err := transfer.ServeWeb(w, r, s.store.Get(), rel); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+	}
+}
+
 func (s *Server) handleViewMeta(w http.ResponseWriter, r *http.Request) {
 	if !s.requireMethod(w, r, http.MethodGet) {
 		return
