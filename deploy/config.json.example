@@ -1,0 +1,14 @@
+{
+  "listen": "0.0.0.0:9999",
+  "root_path": "/",
+  "show_hidden": true,
+  "hide_cols": false,
+  "theme": "dark",
+  "error_reporting": false,
+  "default_chmod": "0755",
+  "max_upload_size": 5000000000,
+  "chunk_size": 2000000,
+  "allowed_file_ext": [],
+  "allowed_upload_ext": [],
+  "exclude_items": []
+}
