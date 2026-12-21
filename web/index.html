@@ -61,7 +61,10 @@
     <button class="chip-btn" id="edFindToggle">Find</button>
     <button class="chip-btn primary" id="edSave">Save</button>
   </div>
-  <div class="ed-meta" id="edMeta"></div>
+  <div class="ed-meta" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+    <span id="edMeta" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+    <label class="ed-wrap-lbl"><input type="checkbox" id="edWrap">Wrap</label>
+  </div>
   <div class="ed-find" id="edFindBar" hidden>
     <input id="edFindQ" type="search" placeholder="Cari teks...">
     <label><input type="checkbox" id="edFindCase">Aa</label>
