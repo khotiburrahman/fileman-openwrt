@@ -1,0 +1,945 @@
+(function () {
+  const BATCH = 50;
+  const st = {
+    path: '',
+    offset: 0,
+    total: 0,
+    hasMore: false,
+    loading: false,
+    sort: 'name',
+    dir: 'asc',
+    filter: '',
+    selected: new Set(),
+    itemsByName: new Map(),
+    settings: { show_hidden: true, hide_cols: false, theme: 'dark', chunk_size: 2000000, default_chmod: '0755', max_upload_size: 5000000000 },
+    modules: [],
+    configPath: '/etc/fileman-openwrt/config.json'
+  };
+
+  const $ = (id) => document.getElementById(id);
+  let toastTimer = null;
+  let filterTimer = null;
+
+  function toast(msg) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
+  }
+
+  function fmtSize(n) {
+    if (!n || n < 0) return '0 B';
+    const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let i = 0;
+    let v = n;
+    while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+    return (i === 0 ? v : v.toFixed(2)) + ' ' + u[i];
+  }
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function joinRel(dir, name) {
+    return dir ? dir + '/' + name : name;
+  }
+
+  function iconId(it) {
+    if (it.is_dir) return 'i-folder';
+    const e = it.ext || '';
+    if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'ico'].includes(e)) return 'i-img';
+    if (['zip', 'tar', 'gz', 'tgz', 'bz2', 'xz'].includes(e)) return 'i-zip';
+    if (['go', 'php', 'sh', 'js', 'css', 'html', 'json', 'conf', 'yaml', 'yml', 'lua', 'py', 'c', 'h'].includes(e)) return 'i-code';
+    return 'i-file';
+  }
+
+  async function api(url, opts) {
+    const res = await fetch(url, opts);
+    let data = {};
+    try { data = await res.json(); } catch (_) {}
+    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    return data;
+  }
+
+  function renderCrumbs() {
+    const box = $('crumbs');
+    box.innerHTML = '';
+    const rootBtn = document.createElement('button');
+    rootBtn.className = 'crumb';
+    rootBtn.textContent = '/';
+    rootBtn.onclick = () => openDir('');
+    box.appendChild(rootBtn);
+    if (!st.path) return;
+    const parts = st.path.split('/').filter(Boolean);
+    let acc = '';
+    for (const part of parts) {
+      acc = acc ? acc + '/' + part : part;
+      const target = acc;
+      const sep = document.createElement('span');
+      sep.className = 'crumb-sep';
+      sep.textContent = '/';
+      box.appendChild(sep);
+      const b = document.createElement('button');
+      b.className = 'crumb';
+      b.textContent = part;
+      b.onclick = () => openDir(target);
+      box.appendChild(b);
+    }
+    box.scrollLeft = box.scrollWidth;
+  }
+
+  function updateSelUI() {
+    const count = st.selected.size;
+    $('selCount').textContent = String(count);
+    const dis = count === 0;
+    $('btnBulkDel').disabled = dis;
+    $('btnBulkZip').disabled = dis;
+    $('btnBulkTar').disabled = dis;
+    $('btnBulkCopy').disabled = dis;
+    document.querySelectorAll('#fileList .row').forEach((row) => {
+      const name = row.dataset.name;
+      const checked = st.selected.has(name);
+      row.classList.toggle('selected', checked);
+      const cb = row.querySelector('input[type="checkbox"]');
+      if (cb) cb.checked = checked;
+    });
+  }
+
+  function updateSentinel() {
+    const s = $('sentinel');
+    if (st.loading) {
+      s.textContent = 'Memuat...';
+    } else if (st.total === 0) {
+      s.textContent = '';
+    } else if (st.hasMore) {
+      s.textContent = `${st.offset} / ${st.total} (scroll untuk lanjut)`;
+    } else {
+      s.textContent = `${st.total} / ${st.total}`;
+    }
+  }
+
+  function makeParentRow(parentPath) {
+    const box = $('parentRow');
+    box.innerHTML = '';
+    if (parentPath === null || parentPath === undefined) return;
+    const row = document.createElement('div');
+    row.className = 'row parent';
+    row.innerHTML = `
+      <div class="cb-wrap"></div>
+      <div class="row-main">
+        <div class="row-title">
+          <span class="ico dir"><svg width="18" height="18"><use href="/icons.svg#i-up"/></svg></span>
+          <span class="name">..</span>
+        </div>
+      </div>`;
+    row.querySelector('.row-main').onclick = () => openDir(parentPath);
+    box.appendChild(row);
+  }
+
+  function makeItemRow(it) {
+    const row = document.createElement('div');
+    row.className = 'row' + (st.selected.has(it.name) ? ' selected' : '');
+    row.dataset.name = it.name;
+
+    const sizeTxt = it.is_dir ? 'Folder' : fmtSize(it.size);
+    const symTxt = it.is_symlink ? ' → ' + esc(it.link_to || '') : '';
+    const extraCols = st.settings.hide_cols ? '' : `
+      <button type="button" class="meta-perm" data-perm="1">${esc(it.perms)}</button>
+      <span>${esc(it.owner)}</span>`;
+
+    row.innerHTML = `
+      <label class="cb-wrap"><input type="checkbox" ${st.selected.has(it.name) ? 'checked' : ''}></label>
+      <div class="row-main">
+        <div class="row-title">
+          <span class="ico ${it.is_dir ? 'dir' : ''}"><svg width="18" height="18"><use href="/icons.svg#${iconId(it)}"/></svg></span>
+          <span class="name">${esc(it.name)}${symTxt}</span>
+        </div>
+        <div class="row-meta">
+          <span>${esc(sizeTxt)}</span>
+          <span>${esc(it.mod_text)}</span>
+          ${extraCols}
+        </div>
+      </div>
+      <button type="button" class="row-menu-btn" aria-label="Aksi">
+        <svg width="18" height="18"><use href="/icons.svg#i-menu"/></svg>
+      </button>`;
+
+    const cb = row.querySelector('input[type="checkbox"]');
+    cb.addEventListener('change', () => {
+      if (cb.checked) st.selected.add(it.name);
+      else st.selected.delete(it.name);
+      updateSelUI();
+    });
+
+    const permBtn = row.querySelector('.meta-perm');
+    if (permBtn) {
+      permBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openChmodModal(it);
+      });
+    }
+
+    row.querySelector('.row-main').addEventListener('click', () => {
+      if (it.is_dir) openDir(it.path);
+      else openFileViewer(it);
+    });
+
+    row.querySelector('.row-menu-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      openRowSheet(it);
+    });
+    return row;
+  }
+
+  async function openDir(rel) {
+    st.path = rel || '';
+    st.offset = 0;
+    st.total = 0;
+    st.hasMore = false;
+    st.selected.clear();
+    st.itemsByName.clear();
+    $('fileList').innerHTML = '';
+    $('parentRow').innerHTML = '';
+    renderCrumbs();
+    updateSelUI();
+    history.replaceState(null, '', '#/' + st.path);
+    await loadMore(true);
+    window.scrollTo(0, 0);
+  }
+
+  async function reloadDir() {
+    st.offset = 0;
+    st.total = 0;
+    st.hasMore = false;
+    st.selected.clear();
+    st.itemsByName.clear();
+    $('fileList').innerHTML = '';
+    updateSelUI();
+    await loadMore(true);
+  }
+
+  async function loadMore(first) {
+    if (st.loading) return;
+    if (!first && !st.hasMore) return;
+    st.loading = true;
+    updateSentinel();
+    try {
+      const qs = new URLSearchParams({
+        p: st.path,
+        offset: String(st.offset),
+        limit: String(BATCH),
+        sort: st.sort,
+        dir: st.dir,
+        q: st.filter
+      });
+      const res = await fetch('/api/v1/fs/list?' + qs.toString());
+      if (res.status === 304) {
+        st.loading = false;
+        updateSentinel();
+        return;
+      }
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Gagal memuat folder');
+
+      if (first) {
+        makeParentRow(data.parent);
+        $('sumSize').textContent = fmtSize(data.full_size);
+        $('sumFiles').textContent = String(data.file_count);
+        $('sumDirs').textContent = String(data.folder_count);
+        if (!data.items.length) {
+          $('fileList').innerHTML = '<div class="empty">Folder kosong</div>';
+        }
+      }
+      const frag = document.createDocumentFragment();
+      for (const it of data.items) {
+        st.itemsByName.set(it.name, it);
+        frag.appendChild(makeItemRow(it));
+      }
+      $('fileList').appendChild(frag);
+      st.offset = data.next_offset;
+      st.total = data.total;
+      st.hasMore = data.has_more;
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      st.loading = false;
+      updateSentinel();
+    }
+  }
+
+  function closeOverlays() {
+    $('backdrop').hidden = true;
+    $('sheet').hidden = true;
+    $('modal').hidden = true;
+  }
+
+  function showSheet(title, actions) {
+    $('backdrop').hidden = false;
+    $('modal').hidden = true;
+    const s = $('sheet');
+    s.innerHTML = `<div class="sheet-title">${esc(title)}</div>`;
+    for (const a of actions) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'sheet-item' + (a.danger ? ' danger' : '');
+      btn.textContent = a.label;
+      btn.onclick = () => { closeOverlays(); a.run(); };
+      s.appendChild(btn);
+    }
+    s.hidden = false;
+  }
+
+  function showModal(html, setup) {
+    $('backdrop').hidden = false;
+    $('sheet').hidden = true;
+    const m = $('modal');
+    m.innerHTML = html;
+    m.hidden = false;
+    if (setup) setup(m);
+  }
+
+  function openGlobalSheet() {
+    const acts = [
+      { label: 'Search (rekursif)', run: openSearchModal },
+      { label: 'Upload file / dari URL', run: openUploadModal },
+      { label: 'New Item (File / Folder)', run: openNewItemModal },
+      { label: 'Settings', run: openSettingsModal },
+      { label: 'Help', run: openHelpModal }
+    ];
+    for (const mod of st.modules) {
+      acts.push({ label: mod.title, run: () => { location.href = mod.path; } });
+    }
+    showSheet('Menu Global', acts);
+  }
+
+  function openRowSheet(it) {
+    const rawUrl = '/api/v1/raw?p=' + encodeURIComponent(it.path);
+    const dlUrl = '/api/v1/dl?p=' + encodeURIComponent(it.path);
+    const acts = [];
+    if (it.is_dir) {
+      acts.push({ label: 'Buka folder', run: () => openDir(it.path) });
+      acts.push({ label: 'Rename', run: () => openRenameModal(it) });
+      acts.push({ label: 'Copy / Move', run: () => openCopyMoveModal([it.path]) });
+      acts.push({ label: 'Recursive chmod (rchmod)', run: () => openRChmodModal(it) });
+      acts.push({ label: 'Direct link (buka URL)', run: () => { window.open('#/' + it.path, '_blank'); } });
+      acts.push({ label: 'Delete', danger: true, run: () => confirmDelete([it.path]) });
+    } else {
+      acts.push({ label: 'Lihat / Edit', run: () => openFileViewer(it) });
+      acts.push({ label: 'Rename', run: () => openRenameModal(it) });
+      acts.push({ label: 'Copy / Move', run: () => openCopyMoveModal([it.path]) });
+      acts.push({ label: 'Chmod (' + it.perms + ')', run: () => openChmodModal(it) });
+      acts.push({ label: 'Direct link', run: () => { window.open(rawUrl, '_blank'); } });
+      acts.push({ label: 'Download', run: () => { location.href = dlUrl; } });
+      acts.push({ label: 'Delete', danger: true, run: () => confirmDelete([it.path]) });
+    }
+    showSheet(it.name, acts);
+  }
+
+  function openSortSheet() {
+    const opts = [
+      ['name', 'asc', 'Nama (A-Z)'],
+      ['name', 'desc', 'Nama (Z-A)'],
+      ['size', 'desc', 'Ukuran (Terbesar)'],
+      ['size', 'asc', 'Ukuran (Terkecil)'],
+      ['mtime', 'desc', 'Tanggal (Terbaru)'],
+      ['mtime', 'asc', 'Tanggal (Terlama)'],
+      ['perms', 'asc', 'Perms (0000-0777)'],
+      ['owner', 'asc', 'Owner']
+    ];
+    showSheet('Urutkan daftar', opts.map(([s, d, lbl]) => ({
+      label: (st.sort === s && st.dir === d ? '✓ ' : '') + lbl,
+      run: () => {
+        st.sort = s;
+        st.dir = d;
+        $('sortLabel').textContent = s.charAt(0).toUpperCase() + s.slice(1);
+        reloadDir();
+      }
+    })));
+  }
+
+  async function selectAll() {
+    try {
+      const qs = new URLSearchParams({ p: st.path, q: st.filter });
+      const data = await api('/api/v1/fs/names?' + qs.toString());
+      st.selected = new Set(data.names || []);
+      updateSelUI();
+      toast(`Dipilih: ${st.selected.size} item`);
+    } catch (e) { toast(e.message); }
+  }
+
+  async function invertSelection() {
+    try {
+      const qs = new URLSearchParams({ p: st.path, q: st.filter });
+      const data = await api('/api/v1/fs/names?' + qs.toString());
+      const next = new Set();
+      for (const n of (data.names || [])) {
+        if (!st.selected.has(n)) next.add(n);
+      }
+      st.selected = next;
+      updateSelUI();
+    } catch (e) { toast(e.message); }
+  }
+
+  function selectedPaths() {
+    return Array.from(st.selected).map((n) => joinRel(st.path, n));
+  }
+
+  async function confirmDelete(paths) {
+    if (!paths.length) return;
+    if (!confirm(`Hapus ${paths.length} item secara permanen?`)) return;
+    try {
+      const data = await api('/api/v1/fs/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths })
+      });
+      toast(`Terhapus: ${data.deleted}` + (data.errors && data.errors.length ? ` (gagal: ${data.errors.length})` : ''));
+      await reloadDir();
+    } catch (e) { toast(e.message); }
+  }
+
+  function openNewItemModal() {
+    showModal(`
+      <h3>Buat Item Baru</h3>
+      <div class="field"><label>Tipe</label>
+        <select id="niKind"><option value="file">File</option><option value="dir">Folder</option></select>
+      </div>
+      <div class="field"><label>Nama</label><input id="niName" type="text" placeholder="contoh.conf"></div>
+      <div class="modal-actions">
+        <button class="chip-btn" id="mCancel">Batal</button>
+        <button class="chip-btn primary" id="mOk">Buat</button>
+      </div>`, (m) => {
+      m.querySelector('#mCancel').onclick = closeOverlays;
+      m.querySelector('#niName').focus();
+      m.querySelector('#mOk').onclick = async () => {
+        try {
+          await api('/api/v1/fs/create', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              parent: st.path,
+              kind: m.querySelector('#niKind').value,
+              name: m.querySelector('#niName').value
+            })
+          });
+          closeOverlays();
+          toast('Berhasil dibuat');
+          reloadDir();
+        } catch (e) { toast(e.message); }
+      };
+    });
+  }
+
+  function openRenameModal(it) {
+    showModal(`
+      <h3>Rename</h3>
+      <div class="field"><label>Nama baru</label><input id="rnName" type="text" value="${esc(it.name)}"></div>
+      <div class="modal-actions">
+        <button class="chip-btn" id="mCancel">Batal</button>
+        <button class="chip-btn primary" id="mOk">Simpan</button>
+      </div>`, (m) => {
+      m.querySelector('#mCancel').onclick = closeOverlays;
+      const inp = m.querySelector('#rnName');
+      inp.focus();
+      inp.select();
+      m.querySelector('#mOk').onclick = async () => {
+        try {
+          await api('/api/v1/fs/rename', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: it.path, new_name: inp.value })
+          });
+          closeOverlays();
+          toast('Nama diubah');
+          reloadDir();
+        } catch (e) { toast(e.message); }
+      };
+    });
+  }
+
+  function openCopyMoveModal(sources) {
+    let dest = st.path;
+    showModal(`
+      <h3>Copy / Move (${sources.length} item)</h3>
+      <div class="field"><label>Tujuan saat ini</label><input id="cmDest" type="text" value="/${esc(dest)}"></div>
+      <div class="dir-picker" id="cmPicker"></div>
+      <div class="field-check" style="margin-top:8px"><input type="checkbox" id="cmMove"><label for="cmMove">Pindahkan (Move), bukan salin</label></div>
+      <div class="modal-actions">
+        <button class="chip-btn" id="mCancel">Batal</button>
+        <button class="chip-btn primary" id="mOk">Proses</button>
+      </div>`, (m) => {
+      const inp = m.querySelector('#cmDest');
+      const picker = m.querySelector('#cmPicker');
+      async function loadDirs(rel) {
+        try {
+          const data = await api('/api/v1/fs/dirs?p=' + encodeURIComponent(rel));
+          dest = data.path;
+          inp.value = '/' + dest;
+          picker.innerHTML = '';
+          if (data.parent !== null && data.parent !== undefined) {
+            const up = document.createElement('div');
+            up.className = 'dir-opt';
+            up.textContent = '.. (naik satu tingkat)';
+            up.onclick = () => loadDirs(data.parent);
+            picker.appendChild(up);
+          }
+          for (const d of data.dirs) {
+            const row = document.createElement('div');
+            row.className = 'dir-opt';
+            row.textContent = '📁 ' + d.name;
+            row.onclick = () => loadDirs(d.path);
+            picker.appendChild(row);
+          }
+        } catch (e) { toast(e.message); }
+      }
+      loadDirs(dest);
+      m.querySelector('#mCancel').onclick = closeOverlays;
+      m.querySelector('#mOk').onclick = async () => {
+        const cleanDest = inp.value.replace(/^\/+/, '');
+        try {
+          const data = await api('/api/v1/fs/copy', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              sources,
+              dest: cleanDest,
+              move: m.querySelector('#cmMove').checked
+            })
+          });
+          closeOverlays();
+          toast(`Selesai: ${data.done}` + (data.errors && data.errors.length ? ` (gagal: ${data.errors.length})` : ''));
+          reloadDir();
+        } catch (e) { toast(e.message); }
+      };
+    });
+  }
+
+  function openPackModal(format) {
+    const items = selectedPaths();
+    if (!items.length) return;
+    const ext = format === 'zip' ? '.zip' : (format === 'targz' ? '.tar.gz' : '.tar');
+    showModal(`
+      <h3>Buat Arsip (${format.toUpperCase()})</h3>
+      <div class="field"><label>Nama file output</label><input id="arName" type="text" value="archive${ext}"></div>
+      ${format !== 'zip' ? `<div class="field-check"><input type="checkbox" id="arGz" ${format === 'targz' ? 'checked' : ''}><label for="arGz">Kompres gzip (.tar.gz)</label></div>` : ''}
+      <div class="modal-actions">
+        <button class="chip-btn" id="mCancel">Batal</button>
+        <button class="chip-btn primary" id="mOk">Buat</button>
+      </div>`, (m) => {
+      m.querySelector('#mCancel').onclick = closeOverlays;
+      m.querySelector('#mOk').onclick = async () => {
+        let fmt = format;
+        const gz = m.querySelector('#arGz');
+        if (gz) fmt = gz.checked ? 'targz' : 'tar';
+        try {
+          const data = await api('/api/v1/archive/pack', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              dir: st.path,
+              items,
+              name: m.querySelector('#arName').value,
+              format: fmt
+            })
+          });
+          closeOverlays();
+          toast(`Arsip dibuat: ${fmtSize(data.size)}`);
+          reloadDir();
+        } catch (e) { toast(e.message); }
+      };
+    });
+  }
+
+  function permGridHTML(prefix, octal) {
+    const v = parseInt(octal || '0644', 8);
+    const roles = [['Owner', 6], ['Group', 3], ['Other', 0]];
+    let html = '<div class="perm-grid"><div></div><div>R</div><div>W</div><div>X</div>';
+    for (const [label, shift] of roles) {
+      html += `<div>${label}</div>`;
+      for (const bit of [4, 2, 1]) {
+        const chk = ((v >> shift) & bit) ? 'checked' : '';
+        html += `<label><input type="checkbox" class="${prefix}-bit" data-val="${bit << shift}" ${chk}></label>`;
+      }
+    }
+    return html + '</div>';
+  }
+
+  function bindPermGrid(m, prefix, inputId) {
+    const inp = m.querySelector('#' + inputId);
+    const cbs = m.querySelectorAll('.' + prefix + '-bit');
+    cbs.forEach((cb) => cb.addEventListener('change', () => {
+      let val = 0;
+      cbs.forEach((x) => { if (x.checked) val |= Number(x.dataset.val); });
+      inp.value = '0' + val.toString(8).padStart(3, '0');
+    }));
+    inp.addEventListener('input', () => {
+      const val = parseInt(inp.value, 8);
+      if (isNaN(val)) return;
+      cbs.forEach((x) => { x.checked = (val & Number(x.dataset.val)) !== 0; });
+    });
+  }
+
+  function openChmodModal(it) {
+    showModal(`
+      <h3>Chmod: ${esc(it.name)}</h3>
+      <div class="field"><label>Mode oktal</label><input id="chMode" type="text" value="${esc(it.perms)}"></div>
+      ${permGridHTML('ch', it.perms)}
+      <div class="modal-actions">
+        <button class="chip-btn" id="mCancel">Batal</button>
+        <button class="chip-btn primary" id="mOk">Terapkan</button>
+      </div>`, (m) => {
+      bindPermGrid(m, 'ch', 'chMode');
+      m.querySelector('#mCancel').onclick = closeOverlays;
+      m.querySelector('#mOk').onclick = async () => {
+        try {
+          await api('/api/v1/perms/chmod', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: it.path, mode: m.querySelector('#chMode').value })
+          });
+          closeOverlays();
+          toast('Izin diubah');
+          reloadDir();
+        } catch (e) { toast(e.message); }
+      };
+    });
+  }
+
+  function openRChmodModal(it) {
+    showModal(`
+      <h3>Recursive chmod</h3>
+      <p style="font-size:12px;color:var(--muted);margin:0 0 8px">Target: <b>${esc(it.path)}</b></p>
+      <div class="field"><label>Mode Folder (oktal)</label><input id="rcDir" type="text" value="0755"></div>
+      <div class="field"><label>Mode File (oktal)</label><input id="rcFile" type="text" value="0644"></div>
+      <div class="field"><label>Ketik ulang nama target: <b>${esc(it.name)}</b></label><input id="rcConf" type="text" placeholder="${esc(it.name)}"></div>
+      <div class="modal-actions">
+        <button class="chip-btn" id="mCancel">Batal</button>
+        <button class="chip-btn primary" id="mOk">Terapkan</button>
+      </div>`, (m) => {
+      m.querySelector('#mCancel').onclick = closeOverlays;
+      m.querySelector('#mOk').onclick = async () => {
+        try {
+          const data = await api('/api/v1/perms/rchmod', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              path: it.path,
+              dir_mode: m.querySelector('#rcDir').value,
+              file_mode: m.querySelector('#rcFile').value,
+              confirm_name: m.querySelector('#rcConf').value
+            })
+          });
+          closeOverlays();
+          toast(`Diperbarui: ${data.updated} item`);
+          reloadDir();
+        } catch (e) { toast(e.message); }
+      };
+    });
+  }
+
+  function openUploadModal() {
+    showModal(`
+      <h3>Upload ke /${esc(st.path)}</h3>
+      <div class="field"><label>Pilih file (chunked)</label><input id="upFiles" type="file" multiple></div>
+      <div class="progress"><div id="upBar"></div></div>
+      <div id="upStat" style="font-size:12px;color:var(--muted);margin-bottom:8px"></div>
+      <button class="chip-btn primary" id="upStart" style="width:100%;justify-content:center;margin-bottom:12px">Upload File</button>
+      <hr style="border:0;border-top:1px solid var(--border);margin:8px 0">
+      <div class="field"><label>Atau unduh dari URL (HTTP/HTTPS)</label><input id="upUrl" type="text" placeholder="https://contoh.com/file.bin"></div>
+      <div class="field"><label>Nama simpan (opsional)</label><input id="upUrlName" type="text"></div>
+      <div class="modal-actions">
+        <button class="chip-btn" id="mCancel">Tutup</button>
+        <button class="chip-btn primary" id="upUrlGo">Ambil URL</button>
+      </div>`, (m) => {
+      m.querySelector('#mCancel').onclick = closeOverlays;
+      m.querySelector('#upStart').onclick = async () => {
+        const files = m.querySelector('#upFiles').files;
+        if (!files.length) return toast('Pilih file dulu');
+        const chunkSize = st.settings.chunk_size || 2000000;
+        const bar = m.querySelector('#upBar');
+        const stat = m.querySelector('#upStat');
+        try {
+          for (const f of files) {
+            const total = Math.max(1, Math.ceil(f.size / chunkSize));
+            const uid = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+            for (let i = 0; i < total; i++) {
+              const start = i * chunkSize;
+              const blob = f.slice(start, Math.min(f.size, start + chunkSize));
+              const fd = new FormData();
+              fd.append('p', st.path);
+              fd.append('name', f.name);
+              fd.append('upload_id', uid);
+              fd.append('index', String(i));
+              fd.append('total', String(total));
+              fd.append('chunk', blob, f.name);
+              const res = await fetch('/api/v1/upload/chunk', { method: 'POST', body: fd });
+              const data = await res.json();
+              if (!res.ok || !data.ok) throw new Error(data.error || 'Upload gagal');
+              const pct = Math.round(((i + 1) / total) * 100);
+              bar.style.width = pct + '%';
+              stat.textContent = `${f.name}: ${pct}% (${i + 1}/${total})`;
+            }
+          }
+          toast('Upload selesai');
+          closeOverlays();
+          reloadDir();
+        } catch (e) { toast(e.message); }
+      };
+      m.querySelector('#upUrlGo').onclick = async () => {
+        try {
+          await api('/api/v1/upload/url', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              dir: st.path,
+              url: m.querySelector('#upUrl').value,
+              name: m.querySelector('#upUrlName').value
+            })
+          });
+          toast('Download dari URL selesai');
+          closeOverlays();
+          reloadDir();
+        } catch (e) { toast(e.message); }
+      };
+    });
+  }
+
+  function openSearchModal() {
+    showModal(`
+      <h3>Search Rekursif</h3>
+      <div class="field"><label>Kata kunci di /${esc(st.path)}</label><input id="srQ" type="search" placeholder="cari nama file/folder..."></div>
+      <div class="modal-actions" style="margin-top:0;margin-bottom:8px">
+        <button class="chip-btn primary" id="srGo">Cari</button>
+      </div>
+      <div class="hit-list" id="srRes"></div>
+      <div class="modal-actions"><button class="chip-btn" id="mCancel">Tutup</button></div>`, (m) => {
+      m.querySelector('#mCancel').onclick = closeOverlays;
+      const run = async () => {
+        const q = m.querySelector('#srQ').value.trim();
+        if (!q) return;
+        const box = m.querySelector('#srRes');
+        box.innerHTML = '<div class="hit-item">Mencari...</div>';
+        try {
+          const data = await api(`/api/v1/search?p=${encodeURIComponent(st.path)}&q=${encodeURIComponent(q)}&limit=100`);
+          box.innerHTML = '';
+          if (!data.hits.length) {
+            box.innerHTML = '<div class="hit-item">Tidak ada hasil</div>';
+            return;
+          }
+          for (const h of data.hits) {
+            const el = document.createElement('div');
+            el.className = 'hit-item';
+            el.innerHTML = `<b>${h.is_dir ? '📁 ' : ''}${esc(h.name)}</b><small>/${esc(h.path)}</small>`;
+            el.onclick = () => {
+              closeOverlays();
+              if (h.is_dir) openDir(h.path);
+              else openDir(h.dir);
+            };
+            box.appendChild(el);
+          }
+          if (data.truncated) {
+            const note = document.createElement('div');
+            note.className = 'hit-item';
+            note.innerHTML = '<small>Hasil dibatasi 100 item pertama.</small>';
+            box.appendChild(note);
+          }
+        } catch (e) { toast(e.message); }
+      };
+      m.querySelector('#srGo').onclick = run;
+      m.querySelector('#srQ').addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); });
+      m.querySelector('#srQ').focus();
+    });
+  }
+
+  async function openFileViewer(it) {
+    try {
+      const meta = await api('/api/v1/view/meta?p=' + encodeURIComponent(it.path));
+      const rawUrl = '/api/v1/raw?p=' + encodeURIComponent(it.path);
+      const dlUrl = '/api/v1/dl?p=' + encodeURIComponent(it.path);
+      if (meta.kind === 'image') {
+        showModal(`
+          <h3>${esc(it.name)}</h3>
+          <div class="viewer-box"><img id="vwImg" src="${rawUrl}" alt=""></div>
+          <p style="font-size:12px;color:var(--muted);margin:6px 0">${fmtSize(meta.size)} • ketuk gambar untuk zoom</p>
+          <div class="modal-actions">
+            <a class="chip-btn" href="${dlUrl}">Download</a>
+            <button class="chip-btn primary" id="mCancel">Tutup</button>
+          </div>`, (m) => {
+          m.querySelector('#vwImg').onclick = (e) => e.target.classList.toggle('zoomed');
+          m.querySelector('#mCancel').onclick = closeOverlays;
+        });
+        return;
+      }
+      if (meta.kind === 'video' || meta.kind === 'audio') {
+        const tag = meta.kind === 'video'
+          ? `<video controls playsinline src="${rawUrl}"></video>`
+          : `<audio controls src="${rawUrl}"></audio>`;
+        showModal(`
+          <h3>${esc(it.name)}</h3>
+          <div class="viewer-box">${tag}</div>
+          <div class="modal-actions">
+            <a class="chip-btn" href="${dlUrl}">Download</a>
+            <button class="chip-btn primary" id="mCancel">Tutup</button>
+          </div>`, (m) => { m.querySelector('#mCancel').onclick = closeOverlays; });
+        return;
+      }
+      if (meta.kind === 'archive') {
+        const list = (meta.entries || []).map((e) => `<div>${e.is_dir ? '[D]' : '[F]'} ${esc(e.name)} (${fmtSize(e.size)})</div>`).join('');
+        showModal(`
+          <h3>${esc(it.name)}</h3>
+          <div class="arc-list">${list || '<div>Kosong atau tidak terbaca</div>'}</div>
+          <div class="modal-actions" style="flex-wrap:wrap">
+            <button class="chip-btn" id="unHere">Ekstrak di sini</button>
+            <button class="chip-btn primary" id="unDir">Ke subfolder</button>
+            <button class="chip-btn" id="mCancel">Tutup</button>
+          </div>`, (m) => {
+          m.querySelector('#mCancel').onclick = closeOverlays;
+          const goUnpack = async (toFolder) => {
+            try {
+              const d = await api('/api/v1/archive/unpack', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ path: it.path, to_folder: toFolder })
+              });
+              closeOverlays();
+              toast(`Diekstrak: ${d.extracted} file`);
+              reloadDir();
+            } catch (e) { toast(e.message); }
+          };
+          m.querySelector('#unHere').onclick = () => goUnpack(false);
+          m.querySelector('#unDir').onclick = () => goUnpack(true);
+        });
+        return;
+      }
+      if (meta.kind === 'pdf') {
+        window.open(rawUrl, '_blank');
+        return;
+      }
+      window.FMEditor.open(it.path);
+    } catch (e) { toast(e.message); }
+  }
+
+  function openSettingsModal() {
+    const s = st.settings;
+    showModal(`
+      <h3>Settings</h3>
+      <p style="font-size:11px;color:var(--muted);margin:0 0 8px">File: ${esc(st.configPath)}</p>
+      <div class="field-check"><input type="checkbox" id="stHidden" ${s.show_hidden ? 'checked' : ''}><label for="stHidden">Tampilkan hidden file (dotfile)</label></div>
+      <div class="field-check"><input type="checkbox" id="stCols" ${s.hide_cols ? 'checked' : ''}><label for="stCols">Sembunyikan kolom Perms & Owner</label></div>
+      <div class="field-check"><input type="checkbox" id="stErr" ${s.error_reporting ? 'checked' : ''}><label for="stErr">Error reporting</label></div>
+      <div class="field"><label>Tema</label>
+        <select id="stTheme">
+          <option value="dark" ${s.theme === 'dark' ? 'selected' : ''}>Dark</option>
+          <option value="light" ${s.theme === 'light' ? 'selected' : ''}>Light</option>
+        </select>
+      </div>
+      <div class="field"><label>Default chmod</label><input id="stChmod" type="text" value="${esc(s.default_chmod)}"></div>
+      <div class="field"><label>Root path</label><input id="stRoot" type="text" value="${esc(s.root_path || '/')}"></div>
+      <div class="field"><label>Chunk size (bytes)</label><input id="stChunk" type="number" value="${esc(s.chunk_size)}"></div>
+      <div class="modal-actions">
+        <button class="chip-btn" id="mCancel">Batal</button>
+        <button class="chip-btn primary" id="mOk">Simpan</button>
+      </div>`, (m) => {
+      m.querySelector('#mCancel').onclick = closeOverlays;
+      m.querySelector('#mOk').onclick = async () => {
+        const next = Object.assign({}, st.settings, {
+          show_hidden: m.querySelector('#stHidden').checked,
+          hide_cols: m.querySelector('#stCols').checked,
+          error_reporting: m.querySelector('#stErr').checked,
+          theme: m.querySelector('#stTheme').value,
+          default_chmod: m.querySelector('#stChmod').value,
+          root_path: m.querySelector('#stRoot').value || '/',
+          chunk_size: Number(m.querySelector('#stChunk').value) || 2000000
+        });
+        try {
+          const data = await api('/api/v1/settings', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(next)
+          });
+          const rootChanged = (st.settings.root_path || '/') !== (data.settings.root_path || '/');
+          st.settings = data.settings;
+          document.documentElement.dataset.theme = st.settings.theme;
+          closeOverlays();
+          toast('Settings tersimpan');
+          if (rootChanged) openDir('');
+          else reloadDir();
+        } catch (e) { toast(e.message); }
+      };
+    });
+  }
+
+  function openHelpModal() {
+    showModal(`
+      <h3>fileman-openwrt</h3>
+      <p style="font-size:13px;color:var(--muted)">
+        Manajer file ringan OpenWrt berbasis Go murni (mobile-only, tanpa login).<br><br>
+        • Config: <code>${esc(st.configPath)}</code><br>
+        • Scroll ke bawah untuk memuat batch berikutnya otomatis.<br>
+        • Ketuk angka izin (<code>0755</code>/<code>0644</code>) untuk ubah <code>chmod</code> cepat.<br>
+        • Gunakan tombol <code>≡</code> di tiap baris untuk aksi file/folder.<br>
+        • Restart layanan: <code>/etc/init.d/fileman-openwrt restart</code>
+      </p>
+      <div class="modal-actions"><button class="chip-btn primary" id="mCancel">Tutup</button></div>`, (m) => {
+      m.querySelector('#mCancel').onclick = closeOverlays;
+    });
+  }
+
+  async function init() {
+    window.FM = { toast };
+    window.FMEditor.init(() => reloadDir());
+
+    try {
+      const [cfgRes, modRes] = await Promise.all([
+        api('/api/v1/settings'),
+        api('/api/v1/modules')
+      ]);
+      st.settings = cfgRes.settings || st.settings;
+      st.configPath = cfgRes.config_path || st.configPath;
+      st.modules = modRes.modules || [];
+      document.documentElement.dataset.theme = st.settings.theme || 'dark';
+    } catch (_) {}
+
+    $('backdrop').onclick = closeOverlays;
+    $('btnGlobalMenu').onclick = openGlobalSheet;
+    $('btnSort').onclick = openSortSheet;
+    $('btnSelectAll').onclick = selectAll;
+    $('btnUnselectAll').onclick = () => { st.selected.clear(); updateSelUI(); };
+    $('btnInvert').onclick = invertSelection;
+    $('btnBulkDel').onclick = () => confirmDelete(selectedPaths());
+    $('btnBulkZip').onclick = () => openPackModal('zip');
+    $('btnBulkTar').onclick = () => openPackModal('tar');
+    $('btnBulkCopy').onclick = () => openCopyMoveModal(selectedPaths());
+
+    $('filterInput').addEventListener('input', (e) => {
+      clearTimeout(filterTimer);
+      filterTimer = setTimeout(() => {
+        st.filter = e.target.value.trim();
+        reloadDir();
+      }, 220);
+    });
+
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((en) => en.isIntersecting) && st.hasMore && !st.loading) {
+        loadMore(false);
+      }
+    }, { rootMargin: '240px 0px' });
+    io.observe($('sentinel'));
+
+    window.addEventListener('scroll', () => {
+      if (!st.hasMore || st.loading) return;
+      const near = window.innerHeight + window.scrollY >= document.body.offsetHeight - 300;
+      if (near) loadMore(false);
+    }, { passive: true });
+
+    window.addEventListener('hashchange', () => {
+      const hp = decodeURIComponent((location.hash || '').replace(/^#\/?/, ''));
+      if (hp !== st.path) openDir(hp);
+    });
+    const hashPath = decodeURIComponent((location.hash || '').replace(/^#\/?/, ''));
+    await openDir(hashPath);
+  }
+
+  init();
+})();
