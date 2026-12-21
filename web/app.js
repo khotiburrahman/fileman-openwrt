@@ -339,11 +339,19 @@
       acts.push({ label: 'Delete', danger: true, run: () => confirmDelete([it.path]) });
     } else {
       acts.push({ label: 'Lihat / Edit', run: () => openFileViewer(it) });
-      const webExts = (st.settings.web_preview_ext || []).map((x) => String(x).toLowerCase().replace(/^\./, ''));
+            const webExts = (st.settings.web_preview_ext || []).map((x) => String(x).toLowerCase().replace(/^\./, ''));
       if (st.settings.enable_web_preview && webExts.includes((it.ext || '').toLowerCase())) {
-        const webUrl = '/api/v1/web/' + it.path.split('/').map(encodeURIComponent).join('/');
+        const cleanPath = it.path.replace(/^\/+/, '');
+        let webUrl;
+        if (cleanPath.startsWith('www/')) {
+          const sub = cleanPath.slice(4).split('/').map(encodeURIComponent).join('/');
+          webUrl = `${location.protocol}//${location.hostname}/${sub}`;
+        } else {
+          webUrl = '/api/v1/web/' + cleanPath.split('/').map(encodeURIComponent).join('/');
+        }
         acts.push({ label: 'Buka sebagai Web', run: () => { window.open(webUrl, '_blank'); } });
       }
+
       acts.push({ label: 'Rename', run: () => openRenameModal(it) });
       acts.push({ label: 'Copy / Move', run: () => openCopyMoveModal([it.path]) });
       acts.push({ label: 'Chmod (' + it.perms + ')', run: () => openChmodModal(it) });
