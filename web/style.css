@@ -94,44 +94,44 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .chip-btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
 
-.list-wrap { padding-bottom: 108px; }
+.list-wrap { padding-bottom: 102px; }
 .row {
   display: flex; align-items: center;
   border-bottom: 1px solid var(--border);
-  background: var(--bg); min-height: 56px;
+  background: var(--bg); min-height: 42px;
 }
 .row.selected { background: var(--accent-bg); }
-.row.parent { background: var(--bg2); min-height: 46px; }
+.row.parent { background: var(--bg2); min-height: 36px; }
 .cb-wrap {
-  flex: 0 0 42px; height: 56px;
+  flex: 0 0 38px; height: 42px;
   display: flex; align-items: center; justify-content: center;
 }
 .cb-wrap input[type="checkbox"] {
-  width: 20px; height: 20px; accent-color: var(--accent); cursor: pointer;
+  width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer;
 }
 .row-main {
-  flex: 1; min-width: 0; padding: 8px 4px; cursor: pointer;
+  flex: 1; min-width: 0; padding: 4px 4px; cursor: pointer;
 }
 .row-title {
   display: flex; align-items: center; gap: 6px; min-width: 0;
 }
-.ico { flex: 0 0 18px; color: var(--link); display: inline-flex; }
+.ico { flex: 0 0 16px; color: var(--link); display: inline-flex; }
 .ico.dir { color: var(--folder); }
 .name {
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; font-weight: 500; font-size: 14px;
+  white-space: nowrap; font-weight: 500; font-size: 13.5px; line-height: 1.25;
 }
 .row-meta {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
-  margin-top: 2px; font-size: 11px; color: var(--muted);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 5px;
+  margin-top: 1px; font-size: 10.5px; line-height: 1.2; color: var(--muted);
 }
 .meta-perm {
-  padding: 0 5px; border-radius: 3px;
+  padding: 0 4px; border-radius: 3px;
   background: var(--bg3); border: 1px solid var(--border);
   color: var(--fg); font-family: monospace; cursor: pointer;
 }
 .row-menu-btn {
-  flex: 0 0 42px; height: 56px;
+  flex: 0 0 38px; height: 42px;
   background: transparent; border: 0; color: var(--muted);
   display: flex; align-items: center; justify-content: center; cursor: pointer;
 }
@@ -281,6 +281,17 @@ button, input, select, textarea { font: inherit; color: inherit; }
   padding: 10px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 13px; line-height: 1.45; white-space: pre; overflow: auto;
 }
+#edText.wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.ed-wrap-lbl {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11px; color: var(--fg); white-space: nowrap;
+  padding: 0 4px; cursor: pointer;
+}
+.ed-wrap-lbl input { width: 15px; height: 15px; accent-color: var(--accent); }
 .ed-pager {
   display: flex; align-items: center; justify-content: space-between;
   padding: 6px 10px; background: var(--bg2); border-top: 1px solid var(--border);
