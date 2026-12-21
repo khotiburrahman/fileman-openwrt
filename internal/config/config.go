@@ -26,6 +26,9 @@ type Config struct {
 	AllowedFileExt   []string `json:"allowed_file_ext"`
 	AllowedUploadExt []string `json:"allowed_upload_ext"`
 	ExcludeItems     []string `json:"exclude_items"`
+	EnableWebPreview bool     `json:"enable_web_preview"`
+	PHPBin           string   `json:"php_bin"`
+	WebPreviewExt    []string `json:"web_preview_ext"`
 }
 
 func Default() Config {
@@ -42,6 +45,9 @@ func Default() Config {
 		AllowedFileExt:   []string{},
 		AllowedUploadExt: []string{},
 		ExcludeItems:     []string{},
+		EnableWebPreview: true,
+		PHPBin:           "",
+		WebPreviewExt:    []string{"html", "htm", "php", "svg"},
 	}
 }
 
@@ -80,6 +86,10 @@ func (c *Config) Normalize() error {
 	}
 	if c.ExcludeItems == nil {
 		c.ExcludeItems = []string{}
+	}
+	c.PHPBin = strings.TrimSpace(c.PHPBin)
+	if c.WebPreviewExt == nil {
+		c.WebPreviewExt = []string{"html", "htm", "php", "svg"}
 	}
 	return nil
 }
@@ -139,6 +149,7 @@ func (s *Store) Get() Config {
 	cp.AllowedFileExt = append([]string{}, s.cfg.AllowedFileExt...)
 	cp.AllowedUploadExt = append([]string{}, s.cfg.AllowedUploadExt...)
 	cp.ExcludeItems = append([]string{}, s.cfg.ExcludeItems...)
+	cp.WebPreviewExt = append([]string{}, s.cfg.WebPreviewExt...)
 	return cp
 }
 
