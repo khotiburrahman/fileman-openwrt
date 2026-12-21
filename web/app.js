@@ -11,7 +11,17 @@
     filter: '',
     selected: new Set(),
     itemsByName: new Map(),
-    settings: { show_hidden: true, hide_cols: false, theme: 'dark', chunk_size: 2000000, default_chmod: '0755', max_upload_size: 5000000000 },
+    settings: {
+      show_hidden: true,
+      hide_cols: false,
+      theme: 'dark',
+      chunk_size: 2000000,
+      default_chmod: '0755',
+      max_upload_size: 5000000000,
+      enable_web_preview: true,
+      php_bin: '',
+      web_preview_ext: ['html', 'htm', 'php', 'svg']
+    },
     modules: [],
     configPath: '/etc/fileman-openwrt/config.json'
   };
@@ -192,7 +202,7 @@
     return row;
   }
 
-  async function openDir(rel) {
+  async function openDir(rel, fromHistory) {
     st.path = rel || '';
     st.offset = 0;
     st.total = 0;
@@ -203,7 +213,10 @@
     $('parentRow').innerHTML = '';
     renderCrumbs();
     updateSelUI();
-    history.replaceState(null, '', '#/' + st.path);
+    const targetHash = '#/' + st.path;
+    if (!fromHistory && location.hash !== targetHash) {
+      history.pushState({ path: st.path }, '', targetHash);
+    }
     await loadMore(true);
     window.scrollTo(0, 0);
   }
@@ -326,10 +339,15 @@
       acts.push({ label: 'Delete', danger: true, run: () => confirmDelete([it.path]) });
     } else {
       acts.push({ label: 'Lihat / Edit', run: () => openFileViewer(it) });
+      const webExts = (st.settings.web_preview_ext || []).map((x) => String(x).toLowerCase().replace(/^\./, ''));
+      if (st.settings.enable_web_preview && webExts.includes((it.ext || '').toLowerCase())) {
+        const webUrl = '/api/v1/web/' + it.path.split('/').map(encodeURIComponent).join('/');
+        acts.push({ label: 'Buka sebagai Web', run: () => { window.open(webUrl, '_blank'); } });
+      }
       acts.push({ label: 'Rename', run: () => openRenameModal(it) });
       acts.push({ label: 'Copy / Move', run: () => openCopyMoveModal([it.path]) });
       acts.push({ label: 'Chmod (' + it.perms + ')', run: () => openChmodModal(it) });
-      acts.push({ label: 'Direct link', run: () => { window.open(rawUrl, '_blank'); } });
+      acts.push({ label: 'Direct link (teks/raw)', run: () => { window.open(rawUrl, '_blank'); } });
       acts.push({ label: 'Download', run: () => { location.href = dlUrl; } });
       acts.push({ label: 'Delete', danger: true, run: () => confirmDelete([it.path]) });
     }
@@ -828,6 +846,8 @@
       <div class="field-check"><input type="checkbox" id="stHidden" ${s.show_hidden ? 'checked' : ''}><label for="stHidden">Tampilkan hidden file (dotfile)</label></div>
       <div class="field-check"><input type="checkbox" id="stCols" ${s.hide_cols ? 'checked' : ''}><label for="stCols">Sembunyikan kolom Perms & Owner</label></div>
       <div class="field-check"><input type="checkbox" id="stErr" ${s.error_reporting ? 'checked' : ''}><label for="stErr">Error reporting</label></div>
+      <div class="field-check"><input type="checkbox" id="stWebPrev" ${s.enable_web_preview ? 'checked' : ''}><label for="stWebPrev">Aktifkan "Buka sebagai Web" (HTML/PHP)</label></div>
+      <div class="field"><label>PHP binary (kosong = auto-cari php-cgi/php)</label><input id="stPhpBin" type="text" value="${esc(s.php_bin || '')}" placeholder="php-cgi"></div>
       <div class="field"><label>Tema</label>
         <select id="stTheme">
           <option value="dark" ${s.theme === 'dark' ? 'selected' : ''}>Dark</option>
@@ -847,6 +867,8 @@
           show_hidden: m.querySelector('#stHidden').checked,
           hide_cols: m.querySelector('#stCols').checked,
           error_reporting: m.querySelector('#stErr').checked,
+          enable_web_preview: m.querySelector('#stWebPrev').checked,
+          php_bin: m.querySelector('#stPhpBin').value.trim(),
           theme: m.querySelector('#stTheme').value,
           default_chmod: m.querySelector('#stChmod').value,
           root_path: m.querySelector('#stRoot').value || '/',
@@ -933,12 +955,26 @@
       if (near) loadMore(false);
     }, { passive: true });
 
-    window.addEventListener('hashchange', () => {
+    const onNavBack = () => {
+      if (!$('editorOverlay').hidden) {
+        $('edBack').click();
+        return;
+      }
+      if (!$('backdrop').hidden) {
+        closeOverlays();
+        return;
+      }
       const hp = decodeURIComponent((location.hash || '').replace(/^#\/?/, ''));
-      if (hp !== st.path) openDir(hp);
-    });
+      if (hp !== st.path) openDir(hp, true);
+    };
+    window.addEventListener('popstate', onNavBack);
+    window.addEventListener('hashchange', onNavBack);
+
     const hashPath = decodeURIComponent((location.hash || '').replace(/^#\/?/, ''));
-    await openDir(hashPath);
+    if (!location.hash) {
+      history.replaceState({ path: hashPath }, '', '#/' + hashPath);
+    }
+    await openDir(hashPath, true);
   }
 
   init();
