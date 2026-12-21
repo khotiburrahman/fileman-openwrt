@@ -1,12 +1,24 @@
 (function () {
   const PAGE_LINES = 500;
+  const WRAP_KEY = 'fm_editor_wrap';
   let state = { path: '', from: 1, to: 0, total: 0, eol: 'LF', dirty: false };
   let onSavedCb = null;
 
   const $ = (id) => document.getElementById(id);
 
+  function applyWrap(enabled) {
+    $('edWrap').checked = !!enabled;
+    $('edText').classList.toggle('wrap', !!enabled);
+  }
+
   function init(onSaved) {
     onSavedCb = onSaved;
+    applyWrap(localStorage.getItem(WRAP_KEY) === '1');
+    $('edWrap').addEventListener('change', (e) => {
+      const on = e.target.checked;
+      localStorage.setItem(WRAP_KEY, on ? '1' : '0');
+      applyWrap(on);
+    });
     $('edBack').addEventListener('click', close);
     $('edBackup').addEventListener('click', doBackup);
     $('edSave').addEventListener('click', doSave);
