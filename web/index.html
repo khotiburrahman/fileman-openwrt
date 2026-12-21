@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="id" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>fileman-openwrt</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="crumbs" id="crumbs"></div>
+  <button class="icon-btn" id="btnGlobalMenu" aria-label="Menu">
+    <svg width="22" height="22"><use href="/icons.svg#i-menu"/></svg>
+  </button>
+</header>
+
+<section class="subbar">
+  <div class="summary" id="summary">
+    <span>Full Size: <b id="sumSize">0 B</b></span>
+    <span>File: <b id="sumFiles">0</b></span>
+    <span>Folder: <b id="sumDirs">0</b></span>
+  </div>
+  <div class="controls">
+    <input id="filterInput" type="search" placeholder="Filter folder ini..." autocomplete="off">
+    <button class="chip-btn" id="btnSort" title="Urutkan">
+      <svg width="16" height="16"><use href="/icons.svg#i-sort"/></svg>
+      <span id="sortLabel">Name</span>
+    </button>
+  </div>
+</section>
+
+<main class="list-wrap" id="listWrap">
+  <div id="parentRow"></div>
+  <div id="fileList"></div>
+  <div id="sentinel" class="sentinel"></div>
+</main>
+
+<footer class="bottom-bar">
+  <div class="bar-row">
+    <button class="gbtn" id="btnSelectAll">Select all</button>
+    <button class="gbtn" id="btnUnselectAll">Unselect all</button>
+    <button class="gbtn" id="btnInvert">Invert</button>
+    <span class="sel-badge" id="selCount">0</span>
+  </div>
+  <div class="bar-row bar-actions">
+    <button class="gbtn danger" id="btnBulkDel" disabled>Delete</button>
+    <button class="gbtn" id="btnBulkZip" disabled>Zip</button>
+    <button class="gbtn" id="btnBulkTar" disabled>Tar</button>
+    <button class="gbtn" id="btnBulkCopy" disabled>Copy</button>
+  </div>
+</footer>
+
+<div class="backdrop" id="backdrop" hidden></div>
+<div class="sheet" id="sheet" hidden></div>
+<div class="modal" id="modal" hidden></div>
+
+<section class="editor-overlay" id="editorOverlay" hidden>
+  <div class="ed-top">
+    <button class="chip-btn" id="edBack">Back</button>
+    <button class="chip-btn" id="edBackup">Backup</button>
+    <button class="chip-btn" id="edFindToggle">Find</button>
+    <button class="chip-btn primary" id="edSave">Save</button>
+  </div>
+  <div class="ed-meta" id="edMeta"></div>
+  <div class="ed-find" id="edFindBar" hidden>
+    <input id="edFindQ" type="search" placeholder="Cari teks...">
+    <label><input type="checkbox" id="edFindCase">Aa</label>
+    <label><input type="checkbox" id="edFindWord">|ab|</label>
+    <button class="chip-btn" id="edFindGo">Cari</button>
+  </div>
+  <div class="ed-hits" id="edHits" hidden></div>
+  <textarea id="edText" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+  <div class="ed-pager" id="edPager" hidden>
+    <button class="chip-btn" id="edPrev">&lt; Prev</button>
+    <span id="edRange"></span>
+    <button class="chip-btn" id="edNext">Next &gt;</button>
+  </div>
+</section>
+
+<div class="toast" id="toast" hidden></div>
+<script src="/editor.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>
