@@ -12,6 +12,13 @@
   --folder: #e3b341;
   --badge-bg: #e6edf3;
   --badge-fg: #161b22;
+  --tok-comment: #8b949e;
+  --tok-string: #a5d6ff;
+  --tok-keyword: #ff7b72;
+  --tok-number: #79c0ff;
+  --tok-var: #ffa657;
+  --tok-tag: #7ee787;
+  --tok-attr: #d2a8ff;
 }
 [data-theme="light"] {
   --bg: #f6f8fa;
@@ -27,6 +34,13 @@
   --folder: #9a6700;
   --badge-bg: #24292f;
   --badge-fg: #ffffff;
+  --tok-comment: #6e7781;
+  --tok-string: #0a3069;
+  --tok-keyword: #cf222e;
+  --tok-number: #0550ae;
+  --tok-var: #953800;
+  --tok-tag: #116329;
+  --tok-attr: #8250df;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body {
@@ -279,17 +293,44 @@ button, input, select, textarea { font: inherit; color: inherit; }
   padding: 6px 10px; border-bottom: 1px solid var(--border); cursor: pointer;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-#edText {
-  flex: 1; width: 100%; border: 0; outline: none; resize: none;
-  background: var(--bg); color: var(--fg);
-  padding: 10px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 13px; line-height: 1.45; white-space: pre; overflow: auto;
+.ed-area {
+  position: relative; flex: 1; min-height: 0;
+  overflow: hidden; background: var(--bg);
 }
-#edText.wrap {
+#edHighlight, #edText {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  margin: 0; border: 0; outline: none; resize: none;
+  padding: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px; line-height: 1.45; tab-size: 2;
+  white-space: pre; overflow: auto;
+  box-sizing: border-box;
+}
+#edHighlight {
+  pointer-events: none; color: var(--fg); background: var(--bg);
+  z-index: 1;
+}
+#edText {
+  z-index: 2; background: var(--bg); color: var(--fg);
+}
+#edText.has-hl {
+  background: transparent;
+  color: transparent;
+  caret-color: var(--fg);
+}
+#edHighlight.wrap, #edText.wrap {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
 }
+.tok-c { color: var(--tok-comment); }
+.tok-s { color: var(--tok-string); }
+.tok-k { color: var(--tok-keyword); }
+.tok-n { color: var(--tok-number); }
+.tok-v { color: var(--tok-var); }
+.tok-t { color: var(--tok-tag); }
+.tok-a { color: var(--tok-attr); }
+
 .ed-wrap-lbl {
   display: inline-flex; align-items: center; gap: 4px;
   font-size: 11px; color: var(--fg); white-space: nowrap;
