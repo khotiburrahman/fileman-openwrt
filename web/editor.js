@@ -13,6 +13,7 @@
   function detectLang(filePath, text) {
     const m = String(filePath || '').toLowerCase().match(/\.([a-z0-9]+)$/);
     const ext = m ? m[1] : '';
+    if (ext === 'json') return 'json';
     if (ext === 'sh' || ext === 'bash' || ext === 'zsh') return 'bash';
     if (ext === 'go') return 'go';
     if (ext === 'html' || ext === 'htm' || ext === 'xml' || ext === 'svg') return 'html';
@@ -32,7 +33,17 @@
 
   const RE_HTML = /(<!--[\s\S]*?-->)|(<\/?[A-Za-z][A-Za-z0-9:-]*)|(\/?>)|("(?:[^"]*)"|'(?:[^']*)')|\s([A-Za-z_:][A-Za-z0-9_.:-]*)(?=\s*=)/g;
 
+  const RE_JSON = /("(?:\\.|[^"\\])*")(?=\s*:)|("(?:\\.|[^"\\])*")|\b(true|false|null)\b|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g;
+
     function colorToken(m, lang) {
+
+    if (lang === 'json') {
+      if (m[1]) return '<span class="tok-a">' + escHtml(m[1]) + '</span>'; // key
+      if (m[2]) return '<span class="tok-s">' + escHtml(m[2]) + '</span>'; // string
+      if (m[3]) return '<span class="tok-k">' + escHtml(m[3]) + '</span>'; // true/false/null
+      if (m[4]) return '<span class="tok-n">' + escHtml(m[4]) + '</span>'; // angka
+      return escHtml(m[0]);
+    }
     if (lang === 'html') {
       if (m[1]) return '<span class="tok-c">' + escHtml(m[1]) + '</span>';
       if (m[2]) return '<span class="tok-t">' + escHtml(m[2]) + '</span>';
@@ -82,6 +93,7 @@
       : state.lang === 'bash' ? RE_BASH
       : state.lang === 'php' ? RE_PHP
       : state.lang === 'go' ? RE_GO
+      : state.lang === 'json' ? RE_JSON
       : RE_JS;
     const parts = [];
     let last = 0;
