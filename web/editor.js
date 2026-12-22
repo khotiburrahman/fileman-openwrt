@@ -19,7 +19,7 @@
       localStorage.setItem(WRAP_KEY, on ? '1' : '0');
       applyWrap(on);
     });
-    $('edBack').addEventListener('click', close);
+    $('edBack').addEventListener('click', () => close(false));
     $('edBackup').addEventListener('click', doBackup);
     $('edSave').addEventListener('click', doSave);
     $('edFindToggle').addEventListener('click', () => {
@@ -50,6 +50,7 @@
     const ok = await loadRange(1);
     if (ok) {
       $('editorOverlay').hidden = false;
+      if (window.FM && window.FM.pushEditorState) window.FM.pushEditorState();
       const qp = new URLSearchParams(location.search).get('find');
       if (qp) {
         $('edFindBar').hidden = false;
@@ -171,11 +172,19 @@
     }
   }
 
-  function close() {
-    if (state.dirty && !confirm('Perubahan belum disimpan. Tutup editor?')) return;
+  function close(fromHistory) {
+    if (state.dirty && !confirm('Perubahan belum disimpan. Tutup editor?')) {
+      if (fromHistory && window.FM && window.FM.pushEditorState) {
+        window.FM.pushEditorState();
+      }
+      return;
+    }
     $('editorOverlay').hidden = true;
     $('edText').value = '';
+    if (!fromHistory && history.state && history.state.overlay === 'editor') {
+      history.back();
+    }
   }
 
-  window.FMEditor = { init, open };
+  window.FMEditor = { init, open, close };
 })();
