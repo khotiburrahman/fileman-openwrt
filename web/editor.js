@@ -32,47 +32,38 @@
 
   const RE_HTML = /(<!--[\s\S]*?-->)|(<\/?[A-Za-z][A-Za-z0-9:-]*)|(\/?>)|("(?:[^"]*)"|'(?:[^']*)')|\s([A-Za-z_:][A-Za-z0-9_.:-]*)(?=\s*=)/g;
 
-  function highlight(text, lang) {
-    if (!lang) return '';
+    function colorToken(m, lang) {
     if (lang === 'html') {
-      return text.replace(RE_HTML, (m, cmt, tag, close, str, attr) => {
-        if (cmt) return '<span class="tok-c">' + escHtml(cmt) + '</span>';
-        if (tag) return '<span class="tok-t">' + escHtml(tag) + '</span>';
-        if (close) return '<span class="tok-t">' + escHtml(close) + '</span>';
-        if (str) return '<span class="tok-s">' + escHtml(str) + '</span>';
-        if (attr) return m.slice(0, m.length - attr.length) + '<span class="tok-a">' + escHtml(attr) + '</span>';
-        return escHtml(m);
-      });
+      if (m[1]) return '<span class="tok-c">' + escHtml(m[1]) + '</span>';
+      if (m[2]) return '<span class="tok-t">' + escHtml(m[2]) + '</span>';
+      if (m[3]) return '<span class="tok-t">' + escHtml(m[3]) + '</span>';
+      if (m[4]) return '<span class="tok-s">' + escHtml(m[4]) + '</span>';
+      if (m[5]) return m[0].slice(0, m[0].length - m[5].length) + '<span class="tok-a">' + escHtml(m[5]) + '</span>';
+      return escHtml(m[0]);
     }
     if (lang === 'bash') {
-      return text.replace(RE_BASH, (m, cmt, str, vr, kw, num) => {
-        if (cmt) return '<span class="tok-c">' + escHtml(cmt) + '</span>';
-        if (str) return '<span class="tok-s">' + escHtml(str) + '</span>';
-        if (vr) return '<span class="tok-v">' + escHtml(vr) + '</span>';
-        if (kw) return '<span class="tok-k">' + escHtml(kw) + '</span>';
-        if (num) return '<span class="tok-n">' + escHtml(num) + '</span>';
-        return escHtml(m);
-      });
+      if (m[1]) return '<span class="tok-c">' + escHtml(m[1]) + '</span>';
+      if (m[2]) return '<span class="tok-s">' + escHtml(m[2]) + '</span>';
+      if (m[3]) return '<span class="tok-v">' + escHtml(m[3]) + '</span>';
+      if (m[4]) return '<span class="tok-k">' + escHtml(m[4]) + '</span>';
+      if (m[5]) return '<span class="tok-n">' + escHtml(m[5]) + '</span>';
+      return escHtml(m[0]);
     }
     if (lang === 'php') {
-      return text.replace(RE_PHP, (m, cmt, tag, str, vr, kw, num) => {
-        if (cmt) return '<span class="tok-c">' + escHtml(cmt) + '</span>';
-        if (tag) return '<span class="tok-t">' + escHtml(tag) + '</span>';
-        if (str) return '<span class="tok-s">' + escHtml(str) + '</span>';
-        if (vr) return '<span class="tok-v">' + escHtml(vr) + '</span>';
-        if (kw) return '<span class="tok-k">' + escHtml(kw) + '</span>';
-        if (num) return '<span class="tok-n">' + escHtml(num) + '</span>';
-        return escHtml(m);
-      });
+      if (m[1]) return '<span class="tok-c">' + escHtml(m[1]) + '</span>';
+      if (m[2]) return '<span class="tok-t">' + escHtml(m[2]) + '</span>';
+      if (m[3]) return '<span class="tok-s">' + escHtml(m[3]) + '</span>';
+      if (m[4]) return '<span class="tok-v">' + escHtml(m[4]) + '</span>';
+      if (m[5]) return '<span class="tok-k">' + escHtml(m[5]) + '</span>';
+      if (m[6]) return '<span class="tok-n">' + escHtml(m[6]) + '</span>';
+      return escHtml(m[0]);
     }
-    const re = lang === 'go' ? RE_GO : RE_JS;
-    return text.replace(re, (m, cmt, str, kw, num) => {
-      if (cmt) return '<span class="tok-c">' + escHtml(cmt) + '</span>';
-      if (str) return '<span class="tok-s">' + escHtml(str) + '</span>';
-      if (kw) return '<span class="tok-k">' + escHtml(kw) + '</span>';
-      if (num) return '<span class="tok-n">' + escHtml(num) + '</span>';
-      return escHtml(m);
-    });
+    // go / js
+    if (m[1]) return '<span class="tok-c">' + escHtml(m[1]) + '</span>';
+    if (m[2]) return '<span class="tok-s">' + escHtml(m[2]) + '</span>';
+    if (m[3]) return '<span class="tok-k">' + escHtml(m[3]) + '</span>';
+    if (m[4]) return '<span class="tok-n">' + escHtml(m[4]) + '</span>';
+    return escHtml(m[0]);
   }
 
   function renderHighlight() {
@@ -87,19 +78,19 @@
     pre.hidden = false;
     ta.classList.add('has-hl');
     const val = ta.value;
-    // Escape teks biasa dulu agar karakter < > & di luar token tetap aman
-    const parts = [];
-    let last = 0;
     const re = state.lang === 'html' ? RE_HTML
       : state.lang === 'bash' ? RE_BASH
       : state.lang === 'php' ? RE_PHP
       : state.lang === 'go' ? RE_GO
       : RE_JS;
+    const parts = [];
+    let last = 0;
     re.lastIndex = 0;
     let m;
     while ((m = re.exec(val)) !== null) {
       if (m.index > last) parts.push(escHtml(val.slice(last, m.index)));
-      parts.push(highlight(m[0], state.lang));
+      parts.push(colorToken(m, state.lang));
+      if (m[0].length === 0) re.lastIndex++;
       last = re.lastIndex;
     }
     if (last < val.length) parts.push(escHtml(val.slice(last)));
@@ -107,6 +98,7 @@
     pre.innerHTML = parts.join('');
     syncScroll();
   }
+
 
   function syncScroll() {
     const ta = $('edText');
