@@ -55,6 +55,33 @@ func HandleChunkUpload(cfg config.Config, r *http.Request) (map[string]any, erro
 	if err != nil {
 		return nil, err
 	}
+
+	relDir := strings.TrimSpace(r.FormValue("rel_dir"))
+	targetAbs := dirAbs
+	targetClean := cleanDir
+	if relDir != "" {
+		subClean := sec.CleanRel(relDir)
+		if subClean != "" {
+			joined, jerr := sec.JoinUnder(dirAbs, subClean)
+			if jerr != nil {
+				return nil, jerr
+			}
+			dirMode, merr := config.ParseOctalMode(cfg.DefaultChmod)
+			if merr != nil {
+				dirMode = 0755
+			}
+			if mkerr := os.MkdirAll(joined, dirMode); mkerr != nil {
+				return nil, mkerr
+			}
+			targetAbs = joined
+			if targetClean != "" {
+				targetClean = path.Join(targetClean, subClean)
+			} else {
+				targetClean = subClean
+			}
+		}
+	}
+
 	chunkFile, _, err := r.FormFile("chunk")
 	if err != nil {
 		return nil, errors.New("field chunk tidak ditemukan")
@@ -62,7 +89,7 @@ func HandleChunkUpload(cfg config.Config, r *http.Request) (map[string]any, erro
 	defer chunkFile.Close()
 
 	sum := sha1.Sum([]byte(uploadID + "|" + validName))
-	partPath := filepath.Join(dirAbs, ".fileman_part_"+hex.EncodeToString(sum[:8])+".part")
+	partPath := filepath.Join(targetAbs, ".fileman_part_"+hex.EncodeToString(sum[:8])+".part")
 	flag := os.O_CREATE | os.O_WRONLY
 	if index == 0 {
 		flag |= os.O_TRUNC
@@ -107,7 +134,7 @@ func HandleChunkUpload(cfg config.Config, r *http.Request) (map[string]any, erro
 	if fileMode == 0 {
 		fileMode = 0644
 	}
-	finalAbs := filepath.Join(dirAbs, validName)
+	finalAbs := filepath.Join(targetAbs, validName)
 	if err := os.Chmod(partPath, fileMode); err != nil {
 		return nil, err
 	}
@@ -115,8 +142,8 @@ func HandleChunkUpload(cfg config.Config, r *http.Request) (map[string]any, erro
 		return nil, err
 	}
 	finalRel := validName
-	if cleanDir != "" {
-		finalRel = path.Join(cleanDir, validName)
+	if targetClean != "" {
+		finalRel = path.Join(targetClean, validName)
 	}
 	return map[string]any{
 		"done": true,
