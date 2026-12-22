@@ -2,6 +2,7 @@
   const BATCH = 50;
   const st = {
     path: '',
+    navStack: [],
     offset: 0,
     total: 0,
     hasMore: false,
@@ -143,7 +144,7 @@
           <span class="name">..</span>
         </div>
       </div>`;
-    row.querySelector('.row-main').onclick = () => openDir(parentPath);
+    row.querySelector('.row-main').onclick = () => goParent(parentPath);
     box.appendChild(row);
   }
 
@@ -202,6 +203,16 @@
     return row;
   }
 
+  function goParent(parentPath) {
+    if (st.navStack.length >= 2 && st.navStack[st.navStack.length - 2] === parentPath) {
+      history.back();
+      return;
+    }
+    st.navStack = [parentPath];
+    history.replaceState({ path: parentPath }, '', '#/' + parentPath);
+    openDir(parentPath, true);
+  }
+
   async function openDir(rel, fromHistory) {
     st.path = rel || '';
     st.offset = 0;
@@ -215,7 +226,12 @@
     updateSelUI();
     const targetHash = '#/' + st.path;
     if (!fromHistory && location.hash !== targetHash) {
+      st.navStack.push(st.path);
       history.pushState({ path: st.path }, '', targetHash);
+    } else if (fromHistory) {
+      const idx = st.navStack.lastIndexOf(st.path);
+      if (idx >= 0) st.navStack = st.navStack.slice(0, idx + 1);
+      else st.navStack = [st.path];
     }
     await loadMore(true);
     window.scrollTo(0, 0);
@@ -315,7 +331,7 @@
   function openGlobalSheet() {
     const acts = [
       { label: 'Search (rekursif)', run: openSearchModal },
-      { label: 'Upload file / dari URL', run: openUploadModal },
+      { label: 'Upload file / folder / dari URL', run: openUploadModal },
       { label: 'New Item (File / Folder)', run: openNewItemModal },
       { label: 'Settings', run: openSettingsModal },
       { label: 'Help', run: openHelpModal }
@@ -339,7 +355,7 @@
       acts.push({ label: 'Delete', danger: true, run: () => confirmDelete([it.path]) });
     } else {
       acts.push({ label: 'Lihat / Edit', run: () => openFileViewer(it) });
-            const webExts = (st.settings.web_preview_ext || []).map((x) => String(x).toLowerCase().replace(/^\./, ''));
+      const webExts = (st.settings.web_preview_ext || []).map((x) => String(x).toLowerCase().replace(/^\./, ''));
       if (st.settings.enable_web_preview && webExts.includes((it.ext || '').toLowerCase())) {
         const cleanPath = it.path.replace(/^\/+/, '');
         let webUrl;
@@ -668,9 +684,13 @@
     showModal(`
       <h3>Upload ke /${esc(st.path)}</h3>
       <div class="field"><label>Pilih file (chunked)</label><input id="upFiles" type="file" multiple></div>
+      <div class="field"><label>Atau pilih folder</label><input id="upFolder" type="file" webkitdirectory directory multiple></div>
       <div class="progress"><div id="upBar"></div></div>
       <div id="upStat" style="font-size:12px;color:var(--muted);margin-bottom:8px"></div>
-      <button class="chip-btn primary" id="upStart" style="width:100%;justify-content:center;margin-bottom:12px">Upload File</button>
+      <div style="display:flex;gap:6px;margin-bottom:12px">
+        <button class="chip-btn primary" id="upStart" style="flex:1;justify-content:center">Upload File</button>
+        <button class="chip-btn primary" id="upFolderStart" style="flex:1;justify-content:center">Upload Folder</button>
+      </div>
       <hr style="border:0;border-top:1px solid var(--border);margin:8px 0">
       <div class="field"><label>Atau unduh dari URL (HTTP/HTTPS)</label><input id="upUrl" type="text" placeholder="https://contoh.com/file.bin"></div>
       <div class="field"><label>Nama simpan (opsional)</label><input id="upUrlName" type="text"></div>
@@ -679,14 +699,19 @@
         <button class="chip-btn primary" id="upUrlGo">Ambil URL</button>
       </div>`, (m) => {
       m.querySelector('#mCancel').onclick = closeOverlays;
-      m.querySelector('#upStart').onclick = async () => {
-        const files = m.querySelector('#upFiles').files;
-        if (!files.length) return toast('Pilih file dulu');
+      const bar = m.querySelector('#upBar');
+      const stat = m.querySelector('#upStat');
+      const uploadList = async (files, isFolder) => {
+        if (!files.length) return toast(isFolder ? 'Pilih folder dulu' : 'Pilih file dulu');
         const chunkSize = st.settings.chunk_size || 2000000;
-        const bar = m.querySelector('#upBar');
-        const stat = m.querySelector('#upStat');
         try {
           for (const f of files) {
+            let relDir = '';
+            if (isFolder && f.webkitRelativePath) {
+              const idx = f.webkitRelativePath.lastIndexOf('/');
+              if (idx > 0) relDir = f.webkitRelativePath.slice(0, idx);
+            }
+            const label = relDir ? `${relDir}/${f.name}` : f.name;
             const total = Math.max(1, Math.ceil(f.size / chunkSize));
             const uid = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
             for (let i = 0; i < total; i++) {
@@ -694,6 +719,7 @@
               const blob = f.slice(start, Math.min(f.size, start + chunkSize));
               const fd = new FormData();
               fd.append('p', st.path);
+              if (relDir) fd.append('rel_dir', relDir);
               fd.append('name', f.name);
               fd.append('upload_id', uid);
               fd.append('index', String(i));
@@ -704,7 +730,7 @@
               if (!res.ok || !data.ok) throw new Error(data.error || 'Upload gagal');
               const pct = Math.round(((i + 1) / total) * 100);
               bar.style.width = pct + '%';
-              stat.textContent = `${f.name}: ${pct}% (${i + 1}/${total})`;
+              stat.textContent = `${label}: ${pct}% (${i + 1}/${total})`;
             }
           }
           toast('Upload selesai');
@@ -712,6 +738,8 @@
           reloadDir();
         } catch (e) { toast(e.message); }
       };
+      m.querySelector('#upStart').onclick = () => uploadList(m.querySelector('#upFiles').files, false);
+      m.querySelector('#upFolderStart').onclick = () => uploadList(m.querySelector('#upFolder').files, true);
       m.querySelector('#upUrlGo').onclick = async () => {
         try {
           await api('/api/v1/upload/url', {
@@ -917,7 +945,12 @@
   }
 
   async function init() {
-    window.FM = { toast };
+    window.FM = {
+      toast,
+      pushEditorState: () => {
+        history.pushState({ path: st.path, overlay: 'editor' }, '', '#/' + st.path);
+      }
+    };
     window.FMEditor.init(() => reloadDir());
 
     try {
@@ -965,7 +998,7 @@
 
     const onNavBack = () => {
       if (!$('editorOverlay').hidden) {
-        $('edBack').click();
+        window.FMEditor.close(true);
         return;
       }
       if (!$('backdrop').hidden) {
@@ -976,12 +1009,10 @@
       if (hp !== st.path) openDir(hp, true);
     };
     window.addEventListener('popstate', onNavBack);
-    window.addEventListener('hashchange', onNavBack);
 
     const hashPath = decodeURIComponent((location.hash || '').replace(/^#\/?/, ''));
-    if (!location.hash) {
-      history.replaceState({ path: hashPath }, '', '#/' + hashPath);
-    }
+    st.navStack = [hashPath];
+    history.replaceState({ path: hashPath }, '', '#/' + hashPath);
     await openDir(hashPath, true);
   }
 
