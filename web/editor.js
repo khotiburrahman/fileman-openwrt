@@ -1,14 +1,125 @@
 (function () {
   const PAGE_LINES = 500;
   const WRAP_KEY = 'fm_editor_wrap';
-  let state = { path: '', from: 1, to: 0, total: 0, eol: 'LF', dirty: false };
+  let state = { path: '', from: 1, to: 0, total: 0, eol: 'LF', dirty: false, lang: '' };
   let onSavedCb = null;
 
   const $ = (id) => document.getElementById(id);
 
+  function escHtml(s) {
+    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function detectLang(filePath, text) {
+    const m = String(filePath || '').toLowerCase().match(/\.([a-z0-9]+)$/);
+    const ext = m ? m[1] : '';
+    if (ext === 'sh' || ext === 'bash' || ext === 'zsh') return 'bash';
+    if (ext === 'go') return 'go';
+    if (ext === 'html' || ext === 'htm' || ext === 'xml' || ext === 'svg') return 'html';
+    if (ext === 'php' || ext === 'phtml') return 'php';
+    if (ext === 'js' || ext === 'mjs' || ext === 'cjs' || ext === 'ts') return 'js';
+    if (!ext && text && /^#!.*\b(sh|bash|ash)\b/.test(text.split('\n')[0])) return 'bash';
+    return '';
+  }
+
+  const RE_BASH = /(#[^\n]*)|("(?:\\.|[^"\\])*"|'(?:[^']*)'|`[^`]*`)|(\$\{[^}]+\}|\$[A-Za-z_]\w*|\$[0-9@*#?$!-])|\b(if|then|elif|else|fi|for|in|do|done|while|until|case|esac|function|return|exit|local|export|readonly|unset|echo|printf|read|source|trap|shift|break|continue|eval|exec|set|true|false)\b|\b(\d+)\b/g;
+
+  const RE_GO = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\])*"|`[^`]*`|'(?:\\.|[^'\\])*')|\b(package|import|func|var|const|type|struct|interface|map|chan|go|defer|return|if|else|for|range|switch|case|default|select|break|continue|fallthrough|goto|nil|true|false|iota|string|bool|byte|rune|error|any|int|int8|int16|int32|int64|uint|uint8|uint16|uint32|uint64|uintptr|float32|float64|make|len|cap|append|copy|delete|new|close|panic|recover)\b|\b(\d+(?:\.\d+)?)\b/g;
+
+  const RE_JS = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|\b(const|let|var|function|return|if|else|for|of|in|while|do|switch|case|default|break|continue|try|catch|finally|throw|new|class|extends|super|this|async|await|import|export|from|typeof|instanceof|void|delete|null|undefined|true|false)\b|\b(\d+(?:\.\d+)?)\b/g;
+
+  const RE_PHP = /(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/)|(<\?(?:php|=)?|\?>)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(\$[A-Za-z_]\w*)|\b(function|return|if|elseif|else|for|foreach|as|while|do|switch|case|default|break|continue|try|catch|finally|throw|new|class|extends|implements|public|private|protected|static|const|var|use|namespace|require|require_once|include|include_once|echo|print|isset|empty|unset|array|true|false|null|match|fn)\b|\b(\d+(?:\.\d+)?)\b/g;
+
+  const RE_HTML = /(<!--[\s\S]*?-->)|(<\/?[A-Za-z][A-Za-z0-9:-]*)|(\/?>)|("(?:[^"]*)"|'(?:[^']*)')|\s([A-Za-z_:][A-Za-z0-9_.:-]*)(?=\s*=)/g;
+
+  function highlight(text, lang) {
+    if (!lang) return '';
+    if (lang === 'html') {
+      return text.replace(RE_HTML, (m, cmt, tag, close, str, attr) => {
+        if (cmt) return '<span class="tok-c">' + escHtml(cmt) + '</span>';
+        if (tag) return '<span class="tok-t">' + escHtml(tag) + '</span>';
+        if (close) return '<span class="tok-t">' + escHtml(close) + '</span>';
+        if (str) return '<span class="tok-s">' + escHtml(str) + '</span>';
+        if (attr) return m.slice(0, m.length - attr.length) + '<span class="tok-a">' + escHtml(attr) + '</span>';
+        return escHtml(m);
+      });
+    }
+    if (lang === 'bash') {
+      return text.replace(RE_BASH, (m, cmt, str, vr, kw, num) => {
+        if (cmt) return '<span class="tok-c">' + escHtml(cmt) + '</span>';
+        if (str) return '<span class="tok-s">' + escHtml(str) + '</span>';
+        if (vr) return '<span class="tok-v">' + escHtml(vr) + '</span>';
+        if (kw) return '<span class="tok-k">' + escHtml(kw) + '</span>';
+        if (num) return '<span class="tok-n">' + escHtml(num) + '</span>';
+        return escHtml(m);
+      });
+    }
+    if (lang === 'php') {
+      return text.replace(RE_PHP, (m, cmt, tag, str, vr, kw, num) => {
+        if (cmt) return '<span class="tok-c">' + escHtml(cmt) + '</span>';
+        if (tag) return '<span class="tok-t">' + escHtml(tag) + '</span>';
+        if (str) return '<span class="tok-s">' + escHtml(str) + '</span>';
+        if (vr) return '<span class="tok-v">' + escHtml(vr) + '</span>';
+        if (kw) return '<span class="tok-k">' + escHtml(kw) + '</span>';
+        if (num) return '<span class="tok-n">' + escHtml(num) + '</span>';
+        return escHtml(m);
+      });
+    }
+    const re = lang === 'go' ? RE_GO : RE_JS;
+    return text.replace(re, (m, cmt, str, kw, num) => {
+      if (cmt) return '<span class="tok-c">' + escHtml(cmt) + '</span>';
+      if (str) return '<span class="tok-s">' + escHtml(str) + '</span>';
+      if (kw) return '<span class="tok-k">' + escHtml(kw) + '</span>';
+      if (num) return '<span class="tok-n">' + escHtml(num) + '</span>';
+      return escHtml(m);
+    });
+  }
+
+  function renderHighlight() {
+    const pre = $('edHighlight');
+    const ta = $('edText');
+    if (!state.lang) {
+      ta.classList.remove('has-hl');
+      pre.hidden = true;
+      pre.innerHTML = '';
+      return;
+    }
+    pre.hidden = false;
+    ta.classList.add('has-hl');
+    const val = ta.value;
+    // Escape teks biasa dulu agar karakter < > & di luar token tetap aman
+    const parts = [];
+    let last = 0;
+    const re = state.lang === 'html' ? RE_HTML
+      : state.lang === 'bash' ? RE_BASH
+      : state.lang === 'php' ? RE_PHP
+      : state.lang === 'go' ? RE_GO
+      : RE_JS;
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(val)) !== null) {
+      if (m.index > last) parts.push(escHtml(val.slice(last, m.index)));
+      parts.push(highlight(m[0], state.lang));
+      last = re.lastIndex;
+    }
+    if (last < val.length) parts.push(escHtml(val.slice(last)));
+    if (val.endsWith('\n')) parts.push('\n');
+    pre.innerHTML = parts.join('');
+    syncScroll();
+  }
+
+  function syncScroll() {
+    const ta = $('edText');
+    const pre = $('edHighlight');
+    pre.scrollTop = ta.scrollTop;
+    pre.scrollLeft = ta.scrollLeft;
+  }
+
   function applyWrap(enabled) {
     $('edWrap').checked = !!enabled;
     $('edText').classList.toggle('wrap', !!enabled);
+    $('edHighlight').classList.toggle('wrap', !!enabled);
+    syncScroll();
   }
 
   function init(onSaved) {
@@ -31,7 +142,12 @@
     $('edFindQ').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') doFind();
     });
-    $('edText').addEventListener('input', () => { state.dirty = true; updateMeta(); });
+    $('edText').addEventListener('input', () => {
+      state.dirty = true;
+      updateMeta();
+      renderHighlight();
+    });
+    $('edText').addEventListener('scroll', syncScroll, { passive: true });
     $('edPrev').addEventListener('click', () => {
       if (state.dirty && !confirm('Perubahan belum disimpan. Lanjut?')) return;
       loadRange(Math.max(1, state.from - PAGE_LINES));
@@ -43,7 +159,7 @@
   }
 
   async function open(filePath) {
-    state = { path: filePath, from: 1, to: 0, total: 0, eol: 'LF', dirty: false };
+    state = { path: filePath, from: 1, to: 0, total: 0, eol: 'LF', dirty: false, lang: '' };
     $('edHits').hidden = true;
     $('edHits').innerHTML = '';
     $('edFindBar').hidden = true;
@@ -77,8 +193,12 @@
     state.total = data.total_lines;
     state.eol = data.eol || 'LF';
     state.dirty = false;
-    $('edText').value = data.text || '';
+    const txt = data.text || '';
+    state.lang = detectLang(state.path, txt);
+    $('edText').value = txt;
     $('edText').scrollTop = 0;
+    $('edText').scrollLeft = 0;
+    renderHighlight();
     const paged = state.total > PAGE_LINES;
     $('edPager').hidden = !paged;
     $('edPrev').disabled = state.from <= 1;
@@ -90,7 +210,8 @@
 
   function updateMeta() {
     const d = state.dirty ? ' • belum disimpan' : '';
-    $('edMeta').textContent = `${state.path} | ${state.total} baris | ${state.eol}${d}`;
+    const lg = state.lang ? ` | ${state.lang}` : '';
+    $('edMeta').textContent = `${state.path} | ${state.total} baris | ${state.eol}${lg}${d}`;
   }
 
   async function doSave() {
@@ -181,6 +302,7 @@
     }
     $('editorOverlay').hidden = true;
     $('edText').value = '';
+    $('edHighlight').innerHTML = '';
     if (!fromHistory && history.state && history.state.overlay === 'editor') {
       history.back();
     }
