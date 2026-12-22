@@ -65,6 +65,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
   background: var(--bg3); color: #fff;
   border: 1px solid #444c56; border-radius: 6px; cursor: pointer;
 }
+[data-theme="light"] .icon-btn {
+  color: var(--fg);
+  border-color: var(--border);
+}
 
 .subbar {
   position: sticky; top: 53px; z-index: 15;
