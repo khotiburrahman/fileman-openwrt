@@ -1,8 +1,11 @@
 package search
 
 import (
+	"bufio"
+	"bytes"
 	"errors"
 	"io/fs"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -104,6 +107,140 @@ func Find(cfg config.Config, startRel, query string, limit, maxDepth int) ([]Hit
 	}
 	if hits == nil {
 		hits = []Hit{}
+	}
+	return hits, truncated, nil
+}
+
+type GrepHit struct {
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	Dir     string `json:"dir"`
+	Line    int    `json:"line"`
+	Preview string `json:"preview"`
+}
+
+func Grep(cfg config.Config, startRel, query string, matchCase bool, limit, maxDepth int) ([]GrepHit, bool, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return []GrepHit{}, false, nil
+	}
+	needle := q
+	if !matchCase {
+		needle = strings.ToLower(q)
+	}
+	absRoot, cleanStart, err := sec.ResolvePath(cfg.RootPath, startRel)
+	if err != nil {
+		return nil, false, err
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 80
+	}
+	if maxDepth <= 0 || maxDepth > 10 {
+		maxDepth = 5
+	}
+
+	var hits []GrepHit
+	truncated := false
+	stopErr := errors.New("stop")
+
+	err = filepath.WalkDir(absRoot, func(cur string, d fs.DirEntry, werr error) error {
+		if werr != nil || cur == absRoot {
+			return nil
+		}
+		relToStart, err := filepath.Rel(absRoot, cur)
+		if err != nil {
+			return nil
+		}
+		depth := strings.Count(filepath.ToSlash(relToStart), "/") + 1
+		name := d.Name()
+		if !cfg.ShowHidden && strings.HasPrefix(name, ".") {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if sec.IsExcluded(name, cfg.ExcludeItems) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			if cur == "/proc" || cur == "/sys" || cur == "/dev" || depth >= maxDepth {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		info, ie := d.Info()
+		if ie != nil || info.Size() > 2*1024*1024 || info.Size() == 0 {
+			return nil
+		}
+		f, oerr := os.Open(cur)
+		if oerr != nil {
+			return nil
+		}
+		probe := make([]byte, 512)
+		nProbe, _ := f.Read(probe)
+		if bytes.IndexByte(probe[:nProbe], 0) >= 0 {
+			_ = f.Close()
+			return nil
+		}
+		_, _ = f.Seek(0, 0)
+
+		itemRel := filepath.ToSlash(relToStart)
+		if cleanStart != "" {
+			itemRel = path.Join(cleanStart, itemRel)
+		}
+		dirRel := path.Dir(itemRel)
+		if dirRel == "." {
+			dirRel = ""
+		}
+
+		br := bufio.NewReaderSize(f, 32*1024)
+		lineNo := 0
+		for {
+			raw, rerr := br.ReadString('\n')
+			if len(raw) > 0 {
+				lineNo++
+				line := strings.TrimRight(raw, "\r\n")
+				hay := line
+				if !matchCase {
+					hay = strings.ToLower(line)
+				}
+				if strings.Contains(hay, needle) {
+					preview := strings.TrimSpace(line)
+					if len(preview) > 140 {
+						preview = preview[:140] + "..."
+					}
+					hits = append(hits, GrepHit{
+						Name:    name,
+						Path:    itemRel,
+						Dir:     dirRel,
+						Line:    lineNo,
+						Preview: preview,
+					})
+					if len(hits) >= limit {
+						_ = f.Close()
+						truncated = true
+						return stopErr
+					}
+				}
+			}
+			if rerr != nil {
+				break
+			}
+		}
+		_ = f.Close()
+		return nil
+	})
+	if err != nil && !errors.Is(err, stopErr) {
+		return nil, truncated, err
+	}
+	if hits == nil {
+		hits = []GrepHit{}
 	}
 	return hits, truncated, nil
 }
