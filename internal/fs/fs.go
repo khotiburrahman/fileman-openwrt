@@ -1,11 +1,14 @@
 package fsops
 
 import (
+	"crypto/md5"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -326,14 +329,12 @@ func Create(cfg config.Config, parentRel, name, kind string) (string, error) {
 		if err := os.Mkdir(target, mode); err != nil {
 			return "", err
 		}
+		_ = os.Chmod(target, mode|0755)
 	} else {
 		if !sec.ExtAllowed(validName, cfg.AllowedFileExt) {
 			return "", errors.New("ekstensi file tidak diizinkan")
 		}
-		fileMode := mode & 0666
-		if fileMode == 0 {
-			fileMode = 0644
-		}
+		fileMode := mode | 0111
 		f, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, fileMode)
 		if err != nil {
 			return "", err
@@ -341,11 +342,138 @@ func Create(cfg config.Config, parentRel, name, kind string) (string, error) {
 		if err := f.Close(); err != nil {
 			return "", err
 		}
+		_ = os.Chmod(target, fileMode)
 	}
 	if cleanParent == "" {
 		return validName, nil
 	}
 	return path.Join(cleanParent, validName), nil
+}
+
+func Symlink(cfg config.Config, parentRel, name, target string) (string, error) {
+	validName, err := sec.ValidateName(name)
+	if err != nil {
+		return "", err
+	}
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return "", errors.New("target symlink tidak boleh kosong")
+	}
+	parentAbs, cleanParent, err := sec.ResolvePath(cfg.RootPath, parentRel)
+	if err != nil {
+		return "", err
+	}
+	linkAbs := filepath.Join(parentAbs, validName)
+	if _, err := os.Lstat(linkAbs); err == nil {
+		return "", errors.New("nama sudah ada")
+	}
+	if err := os.Symlink(target, linkAbs); err != nil {
+		return "", err
+	}
+	if cleanParent == "" {
+		return validName, nil
+	}
+	return path.Join(cleanParent, validName), nil
+}
+
+func Checksum(cfg config.Config, rel string) (string, string, int64, error) {
+	abs, _, err := sec.ResolvePath(cfg.RootPath, rel)
+	if err != nil {
+		return "", "", 0, err
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return "", "", 0, err
+	}
+	if info.IsDir() {
+		return "", "", 0, errors.New("checksum hanya untuk file")
+	}
+	f, err := os.Open(abs)
+	if err != nil {
+		return "", "", 0, err
+	}
+	defer f.Close()
+
+	hMD5 := md5.New()
+	hSHA := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(hMD5, hSHA), f); err != nil {
+		return "", "", 0, err
+	}
+	return hex.EncodeToString(hMD5.Sum(nil)), hex.EncodeToString(hSHA.Sum(nil)), info.Size(), nil
+}
+
+func DirSize(cfg config.Config, rel string) (int64, int, int, error) {
+	abs, _, err := sec.ResolvePath(cfg.RootPath, rel)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	var total int64
+	var files, dirs int
+	err = filepath.WalkDir(abs, func(cur string, d fs.DirEntry, werr error) error {
+		if werr != nil {
+			return nil
+		}
+		if cur != abs && d.IsDir() && (cur == "/proc" || cur == "/sys" || cur == "/dev") {
+			return filepath.SkipDir
+		}
+		if d.IsDir() {
+			dirs++
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if info, ie := d.Info(); ie == nil {
+			total += info.Size()
+			files++
+		}
+		return nil
+	})
+	return total, files, dirs, err
+}
+
+func BatchRename(cfg config.Config, dirRel string, names []string, prefix, suffix, find, replace string) (int, []string) {
+	if len(names) == 0 {
+		return 0, []string{"tidak ada item dipilih"}
+	}
+	dirAbs, _, err := sec.ResolvePath(cfg.RootPath, dirRel)
+	if err != nil {
+		return 0, []string{err.Error()}
+	}
+	done := 0
+	var errs []string
+	for _, n := range names {
+		validOld, err := sec.ValidateName(n)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", n, err))
+			continue
+		}
+		next := validOld
+		if find != "" {
+			next = strings.ReplaceAll(next, find, replace)
+		}
+		next = prefix + next + suffix
+		validNew, err := sec.ValidateName(next)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s -> %s: %v", validOld, next, err))
+			continue
+		}
+		if validNew == validOld {
+			continue
+		}
+		src := filepath.Join(dirAbs, validOld)
+		dst := filepath.Join(dirAbs, validNew)
+		if _, err := os.Lstat(dst); err == nil {
+			errs = append(errs, fmt.Sprintf("%s: nama tujuan %s sudah ada", validOld, validNew))
+			continue
+		}
+		if err := os.Rename(src, dst); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", validOld, err))
+			continue
+		}
+		done++
+	}
+	return done, errs
 }
 
 func Rename(cfg config.Config, rel, newName string) (string, error) {
