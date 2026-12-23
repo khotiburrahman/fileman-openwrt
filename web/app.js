@@ -1,5 +1,6 @@
 (function () {
   const BATCH = 50;
+  const BM_KEY = 'fm_bookmarks';
   const st = {
     path: '',
     navStack: [],
@@ -30,6 +31,39 @@
   const $ = (id) => document.getElementById(id);
   let toastTimer = null;
   let filterTimer = null;
+  let tailTimer = null;
+
+  function stopTail() {
+    if (tailTimer) {
+      clearInterval(tailTimer);
+      tailTimer = null;
+    }
+  }
+
+  function loadBookmarks() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(BM_KEY) || '[]');
+      return Array.isArray(arr) ? arr : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function saveBookmarks(arr) {
+    localStorage.setItem(BM_KEY, JSON.stringify(arr));
+  }
+
+  function addBookmark(relPath) {
+    const clean = String(relPath || '').replace(/^\/+/, '');
+    const list = loadBookmarks();
+    if (!list.includes(clean)) {
+      list.push(clean);
+      saveBookmarks(list);
+      toast('Bookmark ditambahkan: /' + clean);
+    } else {
+      toast('Sudah ada di bookmark');
+    }
+  }
 
   function toast(msg) {
     const el = $('toast');
@@ -298,12 +332,14 @@
   }
 
   function closeOverlays() {
+    stopTail();
     $('backdrop').hidden = true;
     $('sheet').hidden = true;
     $('modal').hidden = true;
   }
 
   function showSheet(title, actions) {
+    stopTail();
     $('backdrop').hidden = false;
     $('modal').hidden = true;
     const s = $('sheet');
@@ -320,6 +356,7 @@
   }
 
   function showModal(html, setup) {
+    stopTail();
     $('backdrop').hidden = false;
     $('sheet').hidden = true;
     const m = $('modal');
@@ -330,12 +367,19 @@
 
   function openGlobalSheet() {
     const acts = [
-      { label: 'Search (rekursif)', run: openSearchModal },
+      { label: 'Bookmark folder', run: openBookmarksModal },
+      { label: 'Search (nama file/folder)', run: openSearchModal },
+      { label: 'Grep (cari isi file)', run: openGrepModal },
       { label: 'Upload file / folder / dari URL', run: openUploadModal },
       { label: 'New Item (File / Folder)', run: openNewItemModal },
+      { label: 'New Symlink', run: openSymlinkModal },
+      { label: 'Info Disk & RAM', run: openSysInfoModal },
       { label: 'Settings', run: openSettingsModal },
       { label: 'Help', run: openHelpModal }
     ];
+    if (st.selected.size > 0) {
+      acts.unshift({ label: `Batch Rename (${st.selected.size} dipilih)`, run: openBatchRenameModal });
+    }
     for (const mod of st.modules) {
       acts.push({ label: mod.title, run: () => { location.href = mod.path; } });
     }
@@ -348,6 +392,9 @@
     const acts = [];
     if (it.is_dir) {
       acts.push({ label: 'Buka folder', run: () => openDir(it.path) });
+      acts.push({ label: 'Bookmark folder ini', run: () => addBookmark(it.path) });
+      acts.push({ label: 'Hitung ukuran (Du)', run: () => openDirSizeModal(it) });
+      acts.push({ label: 'Download ZIP', run: () => { location.href = '/api/v1/dl-zip?p=' + encodeURIComponent(it.path); } });
       acts.push({ label: 'Rename', run: () => openRenameModal(it) });
       acts.push({ label: 'Copy / Move', run: () => openCopyMoveModal([it.path]) });
       acts.push({ label: 'Recursive chmod (rchmod)', run: () => openRChmodModal(it) });
@@ -367,7 +414,10 @@
         }
         acts.push({ label: 'Buka sebagai Web', run: () => { window.open(webUrl, '_blank'); } });
       }
-
+      acts.push({ label: 'Run / Jalankan', run: () => openRunModal(it) });
+      acts.push({ label: 'Live Log (Tail)', run: () => openTailModal(it) });
+      acts.push({ label: 'Checksum (MD5/SHA256)', run: () => openChecksumModal(it) });
+      acts.push({ label: 'Backup / Restore', run: () => openBackupsModal(it) });
       acts.push({ label: 'Rename', run: () => openRenameModal(it) });
       acts.push({ label: 'Copy / Move', run: () => openCopyMoveModal([it.path]) });
       acts.push({ label: 'Chmod (' + it.perms + ')', run: () => openChmodModal(it) });
@@ -376,6 +426,331 @@
       acts.push({ label: 'Delete', danger: true, run: () => confirmDelete([it.path]) });
     }
     showSheet(it.name, acts);
+  }
+
+  function openBookmarksModal() {
+    const render = () => {
+      const list = loadBookmarks();
+      showModal(`
+        <h3>Bookmark Folder</h3>
+        <div class="modal-actions" style="margin:0 0 10px;justify-content:flex-start">
+          <button class="chip-btn primary" id="bmAdd">+ Tambah /${esc(st.path)}</button>
+        </div>
+        <div class="hit-list" id="bmList"></div>
+        <div class="modal-actions"><button class="chip-btn" id="mCancel">Tutup</button></div>`, (m) => {
+        m.querySelector('#mCancel').onclick = closeOverlays;
+        m.querySelector('#bmAdd').onclick = () => { addBookmark(st.path); render(); };
+        const box = m.querySelector('#bmList');
+        if (!list.length) {
+          box.innerHTML = '<div class="hit-item"><small>Belum ada bookmark</small></div>';
+          return;
+        }
+        for (const p of list) {
+          const row = document.createElement('div');
+          row.className = 'hit-item';
+          row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px';
+          const lbl = document.createElement('span');
+          lbl.textContent = '/' + p;
+          lbl.style.flex = '1';
+          lbl.onclick = () => { closeOverlays(); openDir(p); };
+          const del = document.createElement('button');
+          del.className = 'chip-btn';
+          del.textContent = 'Hapus';
+          del.onclick = (e) => {
+            e.stopPropagation();
+            saveBookmarks(loadBookmarks().filter((x) => x !== p));
+            render();
+          };
+          row.appendChild(lbl);
+          row.appendChild(del);
+          box.appendChild(row);
+        }
+      });
+    };
+    render();
+  }
+
+  function openSymlinkModal() {
+    showModal(`
+      <h3>Buat Symlink</h3>
+      <div class="field"><label>Nama symlink (di /${esc(st.path)})</label><input id="slName" type="text" placeholder="link-saya"></div>
+      <div class="field"><label>Target path</label><input id="slTarget" type="text" placeholder="/usr/bin/contoh"></div>
+      <div class="modal-actions">
+        <button class="chip-btn" id="mCancel">Batal</button>
+        <button class="chip-btn primary" id="mOk">Buat</button>
+      </div>`, (m) => {
+      m.querySelector('#mCancel').onclick = closeOverlays;
+      m.querySelector('#slName').focus();
+      m.querySelector('#mOk').onclick = async () => {
+        try {
+          await api('/api/v1/fs/symlink', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              parent: st.path,
+              name: m.querySelector('#slName').value,
+              target: m.querySelector('#slTarget').value
+            })
+          });
+          closeOverlays();
+          toast('Symlink dibuat');
+          reloadDir();
+        } catch (e) { toast(e.message); }
+      };
+    });
+  }
+
+  async function openChecksumModal(it) {
+    showModal(`<h3>Checksum: ${esc(it.name)}</h3><div id="ckBody" style="font-family:monospace;font-size:12px;word-break:break-all">Menghitung...</div><div class="modal-actions"><button class="chip-btn primary" id="mCancel">Tutup</button></div>`, (m) => {
+      m.querySelector('#mCancel').onclick = closeOverlays;
+    });
+    try {
+      const d = await api('/api/v1/fs/checksum?p=' + encodeURIComponent(it.path));
+      const box = $('ckBody');
+      if (box) {
+        box.innerHTML = `<b>Size:</b> ${fmtSize(d.size)}<br><br><b>MD5:</b><br>${esc(d.md5)}<br><br><b>SHA256:</b><br>${esc(d.sha256)}`;
+      }
+    } catch (e) { toast(e.message); closeOverlays(); }
+  }
+
+  async function openDirSizeModal(it) {
+    showModal(`<h3>Ukuran Folder: ${esc(it.name)}</h3><div id="duBody" style="font-size:13px">Menghitung...</div><div class="modal-actions"><button class="chip-btn primary" id="mCancel">Tutup</button></div>`, (m) => {
+      m.querySelector('#mCancel').onclick = closeOverlays;
+    });
+    try {
+      const d = await api('/api/v1/fs/du?p=' + encodeURIComponent(it.path));
+      const box = $('duBody');
+      if (box) {
+        box.innerHTML = `<b>Total:</b> ${fmtSize(d.size)}<br><b>File:</b> ${d.files}<br><b>Subfolder:</b> ${d.dirs}`;
+      }
+    } catch (e) { toast(e.message); closeOverlays(); }
+  }
+
+  function openBatchRenameModal() {
+    const names = Array.from(st.selected);
+    showModal(`
+      <h3>Batch Rename (${names.length} item)</h3>
+      <div class="field"><label>Prefix (depan)</label><input id="brPre" type="text"></div>
+      <div class="field"><label>Suffix (belakang)</label><input id="brSuf" type="text"></div>
+      <div class="field"><label>Cari teks</label><input id="brFind" type="text"></div>
+      <div class="field"><label>Ganti dengan</label><input id="brRep" type="text"></div>
+      <div class="modal-actions">
+        <button class="chip-btn" id="mCancel">Batal</button>
+        <button class="chip-btn primary" id="mOk">Terapkan</button>
+      </div>`, (m) => {
+      m.querySelector('#mCancel').onclick = closeOverlays;
+      m.querySelector('#mOk').onclick = async () => {
+        try {
+          const d = await api('/api/v1/fs/batch-rename', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              dir: st.path,
+              names,
+              prefix: m.querySelector('#brPre').value,
+              suffix: m.querySelector('#brSuf').value,
+              find: m.querySelector('#brFind').value,
+              replace: m.querySelector('#brRep').value
+            })
+          });
+          closeOverlays();
+          toast(`Berhasil: ${d.done}` + (d.errors && d.errors.length ? ` (gagal: ${d.errors.length})` : ''));
+          reloadDir();
+        } catch (e) { toast(e.message); }
+      };
+    });
+  }
+
+  async function openSysInfoModal() {
+    showModal(`<h3>Info Disk & RAM</h3><pre id="sysBody" style="font-size:11.5px;white-space:pre-wrap;overflow:auto;max-height:55vh;margin:0">Memuat...</pre><div class="modal-actions"><button class="chip-btn primary" id="mCancel">Tutup</button></div>`, (m) => {
+      m.querySelector('#mCancel').onclick = closeOverlays;
+    });
+    try {
+      const d = await api('/api/v1/sys/info');
+      const box = $('sysBody');
+      if (box) {
+        const total = d.mem_total_kb ? fmtSize(d.mem_total_kb * 1024) : '-';
+        const avail = d.mem_avail_kb ? fmtSize(d.mem_avail_kb * 1024) : '-';
+        box.textContent = `RAM Tersedia: ${avail} / ${total}\n\n${d.disk || '(df tidak tersedia)'}`;
+      }
+    } catch (e) { toast(e.message); closeOverlays(); }
+  }
+
+  function openTailModal(it) {
+    showModal(`
+      <h3>Tail: ${esc(it.name)}</h3>
+      <pre id="tailOut" style="font-family:monospace;font-size:11px;white-space:pre-wrap;word-break:break-all;max-height:55vh;overflow:auto;background:var(--bg);padding:8px;border:1px solid var(--border);border-radius:6px;margin:0">Memuat...</pre>
+      <div class="modal-actions" style="justify-content:space-between;align-items:center">
+        <label style="font-size:12px;display:flex;align-items:center;gap:4px"><input type="checkbox" id="tailAuto" checked>Auto 2d</label>
+        <button class="chip-btn primary" id="mCancel">Tutup</button>
+      </div>`, (m) => {
+      m.querySelector('#mCancel').onclick = closeOverlays;
+      const out = m.querySelector('#tailOut');
+      const auto = m.querySelector('#tailAuto');
+      const refresh = async () => {
+        try {
+          const d = await api(`/api/v1/sys/tail?p=${encodeURIComponent(it.path)}&lines=100`);
+          out.textContent = d.text || '';
+          out.scrollTop = out.scrollHeight;
+        } catch (e) {
+          out.textContent = 'Error: ' + e.message;
+          stopTail();
+        }
+      };
+      refresh();
+      tailTimer = setInterval(() => { if (auto.checked) refresh(); }, 2000);
+    });
+  }
+
+  function openRunModal(it) {
+    const runId = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    let running = false;
+    showModal(`
+      <h3>Run: ${esc(it.name)}</h3>
+      <div class="field"><label>Argumen (opsional)</label><input id="runArgs" type="text" placeholder="-v --status"></div>
+      <pre id="runOut" style="font-family:monospace;font-size:11px;white-space:pre-wrap;word-break:break-all;max-height:46vh;overflow:auto;background:var(--bg);padding:8px;border:1px solid var(--border);border-radius:6px;margin:0 0 8px">(siap dijalankan)</pre>
+      <div class="modal-actions">
+        <button class="chip-btn" id="runKill" disabled>Stop / Kill</button>
+        <button class="chip-btn primary" id="runGo">Jalankan</button>
+        <button class="chip-btn" id="mCancel">Tutup</button>
+      </div>`, (m) => {
+      const out = m.querySelector('#runOut');
+      const btnGo = m.querySelector('#runGo');
+      const btnKill = m.querySelector('#runKill');
+      m.querySelector('#mCancel').onclick = () => {
+        if (running) fetch('/api/v1/exec/kill', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: runId }) });
+        closeOverlays();
+      };
+      btnKill.onclick = async () => {
+        await fetch('/api/v1/exec/kill', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: runId }) });
+        toast('Sinyal kill dikirim');
+      };
+      btnGo.onclick = async () => {
+        running = true;
+        btnGo.disabled = true;
+        btnKill.disabled = false;
+        out.textContent = 'Menjalankan...';
+        try {
+          const res = await fetch('/api/v1/exec/run', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: runId, path: it.path, args: m.querySelector('#runArgs').value })
+          });
+          const d = await res.json();
+          out.textContent = (d.output || '') + (d.error ? '\n[ERR] ' + d.error : '');
+        } catch (e) {
+          out.textContent = 'Error: ' + e.message;
+        } finally {
+          running = false;
+          btnGo.disabled = false;
+          btnKill.disabled = true;
+        }
+      };
+    });
+  }
+
+  async function openBackupsModal(it) {
+    showModal(`
+      <h3>Backup: ${esc(it.name)}</h3>
+      <div class="modal-actions" style="margin:0 0 8px;justify-content:flex-start">
+        <button class="chip-btn primary" id="bkNew">+ Buat Backup Sekarang</button>
+      </div>
+      <div class="hit-list" id="bkList"><div class="hit-item">Memuat...</div></div>
+      <div class="modal-actions"><button class="chip-btn" id="mCancel">Tutup</button></div>`, (m) => {
+      m.querySelector('#mCancel').onclick = closeOverlays;
+      const loadList = async () => {
+        const box = m.querySelector('#bkList');
+        try {
+          const d = await api('/api/v1/editor/backups?p=' + encodeURIComponent(it.path));
+          box.innerHTML = '';
+          if (!d.backups || !d.backups.length) {
+            box.innerHTML = '<div class="hit-item"><small>Belum ada file .bak untuk file ini</small></div>';
+            return;
+          }
+          for (const b of d.backups) {
+            const row = document.createElement('div');
+            row.className = 'hit-item';
+            row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px';
+            const lbl = document.createElement('small');
+            lbl.textContent = b;
+            const rs = document.createElement('button');
+            rs.className = 'chip-btn primary';
+            rs.textContent = 'Restore';
+            rs.onclick = async () => {
+              if (!confirm('Timpa isi file dengan ' + b + '?')) return;
+              try {
+                await api('/api/v1/editor/restore', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ path: it.path, backup: b })
+                });
+                closeOverlays();
+                toast('Berhasil direstore');
+                reloadDir();
+              } catch (e) { toast(e.message); }
+            };
+            row.appendChild(lbl);
+            row.appendChild(rs);
+            box.appendChild(row);
+          }
+        } catch (e) { toast(e.message); }
+      };
+      m.querySelector('#bkNew').onclick = async () => {
+        try {
+          await api('/api/v1/editor/backup', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: it.path })
+          });
+          toast('Backup dibuat');
+          loadList();
+          reloadDir();
+        } catch (e) { toast(e.message); }
+      };
+      loadList();
+    });
+  }
+
+  function openGrepModal() {
+    showModal(`
+      <h3>Grep Isi File</h3>
+      <div class="field"><label>Cari teks di /${esc(st.path)}</label><input id="grQ" type="search" placeholder="teks yang dicari..."></div>
+      <div class="field-check"><input type="checkbox" id="grCase"><label for="grCase">Cocokkan huruf besar/kecil</label></div>
+      <div class="modal-actions" style="margin-top:0;margin-bottom:8px">
+        <button class="chip-btn primary" id="grGo">Cari</button>
+      </div>
+      <div class="hit-list" id="grRes"></div>
+      <div class="modal-actions"><button class="chip-btn" id="mCancel">Tutup</button></div>`, (m) => {
+      m.querySelector('#mCancel').onclick = closeOverlays;
+      const run = async () => {
+        const q = m.querySelector('#grQ').value.trim();
+        if (!q) return;
+        const box = m.querySelector('#grRes');
+        box.innerHTML = '<div class="hit-item">Mencari...</div>';
+        try {
+          const cs = m.querySelector('#grCase').checked ? '1' : '0';
+          const d = await api(`/api/v1/search/grep?p=${encodeURIComponent(st.path)}&q=${encodeURIComponent(q)}&case=${cs}&limit=80`);
+          box.innerHTML = '';
+          if (!d.hits.length) {
+            box.innerHTML = '<div class="hit-item">Tidak ada hasil</div>';
+            return;
+          }
+          for (const h of d.hits) {
+            const el = document.createElement('div');
+            el.className = 'hit-item';
+            el.innerHTML = `<b>${esc(h.name)}:${h.line}</b><small>${esc(h.preview)}</small>`;
+            el.onclick = () => {
+              closeOverlays();
+              window.FMEditor.open(h.path);
+            };
+            box.appendChild(el);
+          }
+        } catch (e) { toast(e.message); }
+      };
+      m.querySelector('#grGo').onclick = run;
+      m.querySelector('#grQ').addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); });
+      m.querySelector('#grQ').focus();
+    });
   }
 
   function openSortSheet() {
