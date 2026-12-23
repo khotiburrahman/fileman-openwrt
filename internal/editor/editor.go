@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -369,4 +370,83 @@ func Backup(cfg config.Config, rel string) (string, error) {
 		return bakName, nil
 	}
 	return dir + "/" + bakName, nil
+}
+
+func ListBackups(cfg config.Config, rel string) ([]string, error) {
+	abs, _, err := sec.ResolvePath(cfg.RootPath, rel)
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Dir(abs)
+	prefix := filepath.Base(abs) + "."
+	des, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	out := []string{}
+	for _, de := range des {
+		if de.IsDir() {
+			continue
+		}
+		n := de.Name()
+		if strings.HasPrefix(n, prefix) && strings.HasSuffix(n, ".bak") {
+			out = append(out, n)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(out)))
+	return out, nil
+}
+
+func RestoreBackup(cfg config.Config, rel, backupName string) error {
+	abs, _, err := sec.ResolvePath(cfg.RootPath, rel)
+	if err != nil {
+		return err
+	}
+	validBak, err := sec.ValidateName(backupName)
+	if err != nil {
+		return err
+	}
+	prefix := filepath.Base(abs) + "."
+	if !strings.HasPrefix(validBak, prefix) || !strings.HasSuffix(validBak, ".bak") {
+		return errors.New("nama file backup tidak cocok")
+	}
+	dir := filepath.Dir(abs)
+	bakAbs := filepath.Join(dir, validBak)
+	bakInfo, err := os.Stat(bakAbs)
+	if err != nil {
+		return err
+	}
+	in, err := os.Open(bakAbs)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	tmp, err := os.CreateTemp(dir, ".restore-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := io.Copy(tmp, in); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(bakInfo.Mode().Perm()); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, abs); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
