@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"archive/zip"
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
@@ -70,8 +71,15 @@ func HandleChunkUpload(cfg config.Config, r *http.Request) (map[string]any, erro
 			if merr != nil {
 				dirMode = 0755
 			}
+			dirMode |= 0755
 			if mkerr := os.MkdirAll(joined, dirMode); mkerr != nil {
 				return nil, mkerr
+			}
+			// Pastikan chmod +x diterapkan pada setiap subfolder yang baru dibuat.
+			cur := joined
+			for len(cur) > len(dirAbs) {
+				_ = os.Chmod(cur, dirMode)
+				cur = filepath.Dir(cur)
 			}
 			targetAbs = joined
 			if targetClean != "" {
@@ -128,12 +136,9 @@ func HandleChunkUpload(cfg config.Config, r *http.Request) (map[string]any, erro
 
 	mode, err := config.ParseOctalMode(cfg.DefaultChmod)
 	if err != nil {
-		mode = 0644
+		mode = 0755
 	}
-	fileMode := mode & 0666
-	if fileMode == 0 {
-		fileMode = 0644
-	}
+	fileMode := mode | 0111
 	finalAbs := filepath.Join(targetAbs, validName)
 	if err := os.Chmod(partPath, fileMode); err != nil {
 		return nil, err
@@ -229,12 +234,9 @@ func UploadFromURL(ctx context.Context, cfg config.Config, dirRel, rawURL, custo
 	}
 	mode, err := config.ParseOctalMode(cfg.DefaultChmod)
 	if err != nil {
-		mode = 0644
+		mode = 0755
 	}
-	fileMode := mode & 0666
-	if fileMode == 0 {
-		fileMode = 0644
-	}
+	fileMode := mode | 0111
 	if err := os.Chmod(tmpName, fileMode); err != nil {
 		return nil, err
 	}
@@ -292,4 +294,68 @@ func ServeFile(w http.ResponseWriter, r *http.Request, cfg config.Config, rel st
 	}
 	http.ServeContent(w, r, name, info.ModTime(), f)
 	return nil
+}
+
+func ServeZipDir(w http.ResponseWriter, r *http.Request, cfg config.Config, rel string) error {
+	abs, _, err := sec.ResolvePath(cfg.RootPath, rel)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return errors.New("target bukan direktori")
+	}
+	baseName := filepath.Base(abs)
+	if baseName == "" || baseName == string(os.PathSeparator) {
+		baseName = "root"
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": baseName + ".zip"}))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+
+	zw := zip.NewWriter(w)
+	defer zw.Close()
+
+	baseDir := filepath.Dir(abs)
+	return filepath.Walk(abs, func(cur string, fi os.FileInfo, werr error) error {
+		if werr != nil {
+			return nil
+		}
+		if cur != abs && fi.IsDir() && (cur == "/proc" || cur == "/sys" || cur == "/dev") {
+			return filepath.SkipDir
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
+		arcName, err := filepath.Rel(baseDir, cur)
+		if err != nil {
+			return nil
+		}
+		arcName = filepath.ToSlash(arcName)
+		hdr, err := zip.FileInfoHeader(fi)
+		if err != nil {
+			return nil
+		}
+		if fi.IsDir() {
+			hdr.Name = arcName + "/"
+			_, err = zw.CreateHeader(hdr)
+			return err
+		}
+		hdr.Name = arcName
+		hdr.Method = zip.Deflate
+		fw, err := zw.CreateHeader(hdr)
+		if err != nil {
+			return err
+		}
+		in, err := os.Open(cur)
+		if err != nil {
+			return nil
+		}
+		_, cerr := io.Copy(fw, in)
+		_ = in.Close()
+		return cerr
+	})
 }
