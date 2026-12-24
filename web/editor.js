@@ -10,18 +10,41 @@
     return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 
+  const CONF_NAMES = new Set([
+    'fstab', 'crontab', 'hosts', 'passwd', 'shadow', 'group', 'profile',
+    'inittab', 'sysupgrade', 'opkg', 'firewall', 'network', 'wireless',
+    'dhcp', 'system', 'dropbear', 'uhttpd', 'luci', 'sqm', 'dnsmasq',
+    'resolv', 'sysctl', 'openclash', 'rc.local', 'env'
+  ]);
+
   function detectLang(filePath, text) {
-    const m = String(filePath || '').toLowerCase().match(/\.([a-z0-9]+)$/);
+    const p = String(filePath || '').toLowerCase();
+    const base = p.split('/').pop() || '';
+    const m = base.match(/\.([a-z0-9]+)$/);
     const ext = m ? m[1] : '';
+
     if (ext === 'json') return 'json';
     if (ext === 'sh' || ext === 'bash' || ext === 'zsh') return 'bash';
     if (ext === 'go') return 'go';
     if (ext === 'html' || ext === 'htm' || ext === 'xml' || ext === 'svg') return 'html';
     if (ext === 'php' || ext === 'phtml') return 'php';
     if (ext === 'js' || ext === 'mjs' || ext === 'cjs' || ext === 'ts') return 'js';
-    if (!ext && text && /^#!.*\b(sh|bash|ash)\b/.test(text.split('\n')[0])) return 'bash';
+    if (['conf', 'cfg', 'ini', 'uci', 'list', 'rules', 'service', 'timer', 'socket', 'toml', 'yaml', 'yml'].includes(ext)) return 'conf';
+    if (CONF_NAMES.has(base)) return 'conf';
+
+    if (text) {
+      const head = text.slice(0, 600);
+      const firstLine = head.split('\n')[0] || '';
+      if (/^#!.*\b(sh|bash|ash)\b/.test(firstLine)) return 'bash';
+      if (/^#!.*\bphp\b/.test(firstLine) || /^\s*<\?php\b/i.test(head)) return 'php';
+      if (/^\s*[\[{]/.test(head)) return 'json';
+      if (/^\s*(?:<!doctype html|<html)/i.test(head)) return 'html';
+      if (/^\s*(?:config|option|list)\s+\S+/m.test(head) || /^\s*[A-Za-z0-9_.-]+\s*=/m.test(head) || /^\s*#/.test(head)) return 'conf';
+    }
     return '';
   }
+
+  const RE_CONF = /(#[^\n]*|;[^\n]*)|("(?:\\.|[^"\\])*"|'(?:[^']*)')|(\$\{[^}]+\}|\$[A-Za-z_]\w*)|(\[[^\]\n]+\]|\b(?:config|option|list|package|include|true|false|yes|no|on|off|null|enabled|disabled|interface|device|rule|zone|redirect|forwarding|defaults|global)\b)|^([A-Za-z_][A-Za-z0-9_.-]*)(?=\s*=)|\b(\d+(?:\.\d+){1,3}(?:\/\d+)?|\d+(?:\.\d+)?)\b/gm;
 
   const RE_BASH = /(#[^\n]*)|("(?:\\.|[^"\\])*"|'(?:[^']*)'|`[^`]*`)|(\$\{[^}]+\}|\$[A-Za-z_]\w*|\$[0-9@*#?$!-])|\b(if|then|elif|else|fi|for|in|do|done|while|until|case|esac|function|return|exit|local|export|readonly|unset|echo|printf|read|source|trap|shift|break|continue|eval|exec|set|true|false)\b|\b(\d+)\b/g;
 
@@ -35,13 +58,21 @@
 
   const RE_JSON = /("(?:\\.|[^"\\])*")(?=\s*:)|("(?:\\.|[^"\\])*")|\b(true|false|null)\b|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g;
 
-    function colorToken(m, lang) {
-
+  function colorToken(m, lang) {
+    if (lang === 'conf') {
+      if (m[1]) return '<span class="tok-c">' + escHtml(m[1]) + '</span>';
+      if (m[2]) return '<span class="tok-s">' + escHtml(m[2]) + '</span>';
+      if (m[3]) return '<span class="tok-v">' + escHtml(m[3]) + '</span>';
+      if (m[4]) return '<span class="tok-k">' + escHtml(m[4]) + '</span>';
+      if (m[5]) return '<span class="tok-a">' + escHtml(m[5]) + '</span>';
+      if (m[6]) return '<span class="tok-n">' + escHtml(m[6]) + '</span>';
+      return escHtml(m[0]);
+    }
     if (lang === 'json') {
-      if (m[1]) return '<span class="tok-a">' + escHtml(m[1]) + '</span>'; // key
-      if (m[2]) return '<span class="tok-s">' + escHtml(m[2]) + '</span>'; // string
-      if (m[3]) return '<span class="tok-k">' + escHtml(m[3]) + '</span>'; // true/false/null
-      if (m[4]) return '<span class="tok-n">' + escHtml(m[4]) + '</span>'; // angka
+      if (m[1]) return '<span class="tok-a">' + escHtml(m[1]) + '</span>';
+      if (m[2]) return '<span class="tok-s">' + escHtml(m[2]) + '</span>';
+      if (m[3]) return '<span class="tok-k">' + escHtml(m[3]) + '</span>';
+      if (m[4]) return '<span class="tok-n">' + escHtml(m[4]) + '</span>';
       return escHtml(m[0]);
     }
     if (lang === 'html') {
@@ -69,7 +100,6 @@
       if (m[6]) return '<span class="tok-n">' + escHtml(m[6]) + '</span>';
       return escHtml(m[0]);
     }
-    // go / js
     if (m[1]) return '<span class="tok-c">' + escHtml(m[1]) + '</span>';
     if (m[2]) return '<span class="tok-s">' + escHtml(m[2]) + '</span>';
     if (m[3]) return '<span class="tok-k">' + escHtml(m[3]) + '</span>';
@@ -94,6 +124,7 @@
       : state.lang === 'php' ? RE_PHP
       : state.lang === 'go' ? RE_GO
       : state.lang === 'json' ? RE_JSON
+      : state.lang === 'conf' ? RE_CONF
       : RE_JS;
     const parts = [];
     let last = 0;
@@ -110,7 +141,6 @@
     pre.innerHTML = parts.join('');
     syncScroll();
   }
-
 
   function syncScroll() {
     const ta = $('edText');
