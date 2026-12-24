@@ -649,6 +649,47 @@
     });
   }
 
+  async function openDiffModal(it, backupName) {
+    showModal(`
+      <h3>Diff: ${esc(it.name)}</h3>
+      <p style="font-size:11px;color:var(--muted);margin:0 0 8px">Backup: ${esc(backupName)}<br><span id="diffStat">Membandingkan...</span></p>
+      <div class="diff-list" id="diffBody"></div>
+      <div class="modal-actions">
+        <button class="chip-btn" id="diffBack">Kembali</button>
+        <button class="chip-btn primary" id="mCancel">Tutup</button>
+      </div>`, (m) => {
+      m.querySelector('#mCancel').onclick = closeOverlays;
+      m.querySelector('#diffBack').onclick = () => openBackupsModal(it);
+    });
+    try {
+      const d = await api(`/api/v1/editor/diff?p=${encodeURIComponent(it.path)}&backup=${encodeURIComponent(backupName)}`);
+      const stat = $('diffStat');
+      const body = $('diffBody');
+      if (!stat || !body) return;
+      stat.textContent = `+${d.added || 0} ditambahkan | -${d.removed || 0} dihapus`;
+      if (!d.lines || !d.lines.length) {
+        body.innerHTML = '<div class="diff-line">File kosong</div>';
+        return;
+      }
+      if (d.added === 0 && d.removed === 0) {
+        body.innerHTML = '<div class="diff-line" style="color:var(--muted)">Tidak ada perbedaan dengan file aktif.</div>';
+        return;
+      }
+      const frag = document.createDocumentFragment();
+      for (const ln of d.lines) {
+        const div = document.createElement('div');
+        div.className = 'diff-line' + (ln.type === 'add' ? ' diff-add' : ln.type === 'del' ? ' diff-del' : '');
+        const pfx = ln.type === 'add' ? '+ ' : ln.type === 'del' ? '- ' : '  ';
+        div.textContent = pfx + ln.text;
+        frag.appendChild(div);
+      }
+      body.appendChild(frag);
+    } catch (e) {
+      toast(e.message);
+      openBackupsModal(it);
+    }
+  }
+
   async function openBackupsModal(it) {
     showModal(`
       <h3>Backup: ${esc(it.name)}</h3>
@@ -670,9 +711,16 @@
           for (const b of d.backups) {
             const row = document.createElement('div');
             row.className = 'hit-item';
-            row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px';
+            row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px';
             const lbl = document.createElement('small');
             lbl.textContent = b;
+            lbl.style.flex = '1';
+            const btnWrap = document.createElement('div');
+            btnWrap.style.cssText = 'display:flex;gap:4px;flex:0 0 auto';
+            const df = document.createElement('button');
+            df.className = 'chip-btn';
+            df.textContent = 'Diff';
+            df.onclick = () => openDiffModal(it, b);
             const rs = document.createElement('button');
             rs.className = 'chip-btn primary';
             rs.textContent = 'Restore';
@@ -689,8 +737,10 @@
                 reloadDir();
               } catch (e) { toast(e.message); }
             };
+            btnWrap.appendChild(df);
+            btnWrap.appendChild(rs);
             row.appendChild(lbl);
-            row.appendChild(rs);
+            row.appendChild(btnWrap);
             box.appendChild(row);
           }
         } catch (e) { toast(e.message); }
@@ -1214,9 +1264,19 @@
         return;
       }
       if (meta.kind === 'archive') {
-        const list = (meta.entries || []).map((e) => `<div>${e.is_dir ? '[D]' : '[F]'} ${esc(e.name)} (${fmtSize(e.size)})</div>`).join('');
+        const entries = meta.entries || [];
+        const list = entries.map((e, i) => `
+          <label class="arc-item">
+            <input type="checkbox" class="arc-cb" data-idx="${i}" data-name="${esc(e.name)}" data-dir="${e.is_dir ? '1' : '0'}">
+            <span>${e.is_dir ? '[D]' : '[F]'} ${esc(e.name)} <small style="color:var(--muted)">(${fmtSize(e.size)})</small></span>
+          </label>`).join('');
         showModal(`
           <h3>${esc(it.name)}</h3>
+          <div style="display:flex;gap:6px;margin-bottom:8px;align-items:center">
+            <button type="button" class="chip-btn" id="arcAll">Pilih semua</button>
+            <button type="button" class="chip-btn" id="arcNone">Reset</button>
+            <span id="arcCount" style="font-size:11px;color:var(--muted);margin-left:auto">0 dipilih (semua)</span>
+          </div>
           <div class="arc-list">${list || '<div>Kosong atau tidak terbaca</div>'}</div>
           <div class="modal-actions" style="flex-wrap:wrap">
             <button class="chip-btn" id="unHere">Ekstrak di sini</button>
@@ -1224,12 +1284,32 @@
             <button class="chip-btn" id="mCancel">Tutup</button>
           </div>`, (m) => {
           m.querySelector('#mCancel').onclick = closeOverlays;
+          const cbs = Array.from(m.querySelectorAll('.arc-cb'));
+          const updateCount = () => {
+            const n = cbs.filter((c) => c.checked).length;
+            m.querySelector('#arcCount').textContent = n ? `${n} dipilih` : '0 dipilih (semua)';
+          };
+          cbs.forEach((cb) => cb.addEventListener('change', () => {
+            if (cb.dataset.dir === '1') {
+              const prefix = cb.dataset.name.replace(/\/+$/, '') + '/';
+              cbs.forEach((other) => {
+                if (other !== cb && other.dataset.name.startsWith(prefix)) {
+                  other.checked = cb.checked;
+                }
+              });
+            }
+            updateCount();
+          }));
+          m.querySelector('#arcAll').onclick = () => { cbs.forEach((c) => { c.checked = true; }); updateCount(); };
+          m.querySelector('#arcNone').onclick = () => { cbs.forEach((c) => { c.checked = false; }); updateCount(); };
+
           const goUnpack = async (toFolder) => {
+            const selected = cbs.filter((c) => c.checked).map((c) => c.dataset.name);
             try {
               const d = await api('/api/v1/archive/unpack', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ path: it.path, to_folder: toFolder })
+                body: JSON.stringify({ path: it.path, to_folder: toFolder, selected })
               });
               closeOverlays();
               toast(`Diekstrak: ${d.extracted} file`);
