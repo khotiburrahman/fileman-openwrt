@@ -272,7 +272,35 @@ func ListContents(cfg config.Config, rel string, maxItems int) ([]EntryInfo, err
 	return nil, errors.New("format arsip tidak didukung")
 }
 
-func Unpack(cfg config.Config, rel string, toFolder bool) (string, int, error) {
+func normArcPath(p string) string {
+	p = strings.ReplaceAll(p, "\\", "/")
+	p = strings.TrimPrefix(p, "./")
+	p = strings.TrimPrefix(p, "/")
+	p = strings.TrimSuffix(p, "/")
+	return path.Clean(p)
+}
+
+func shouldExtract(member string, selected []string) bool {
+	if len(selected) == 0 {
+		return true
+	}
+	m := normArcPath(member)
+	if m == "." || m == "" {
+		return false
+	}
+	for _, s := range selected {
+		sel := normArcPath(s)
+		if sel == "." || sel == "" {
+			continue
+		}
+		if m == sel || strings.HasPrefix(m, sel+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func Unpack(cfg config.Config, rel string, toFolder bool, selected []string) (string, int, error) {
 	abs, cleanRel, err := sec.ResolvePath(cfg.RootPath, rel)
 	if err != nil {
 		return "", 0, err
@@ -307,9 +335,9 @@ func Unpack(cfg config.Config, rel string, toFolder bool) (string, int, error) {
 	low := strings.ToLower(abs)
 	var count int
 	if strings.HasSuffix(low, ".zip") {
-		count, err = extractZip(abs, targetDir)
+		count, err = extractZip(abs, targetDir, selected)
 	} else if strings.HasSuffix(low, ".tar") || strings.HasSuffix(low, ".tar.gz") || strings.HasSuffix(low, ".tgz") {
-		count, err = extractTar(abs, targetDir, strings.HasSuffix(low, ".gz") || strings.HasSuffix(low, ".tgz"))
+		count, err = extractTar(abs, targetDir, strings.HasSuffix(low, ".gz") || strings.HasSuffix(low, ".tgz"), selected)
 	} else {
 		return "", 0, errors.New("format arsip tidak didukung")
 	}
@@ -319,7 +347,7 @@ func Unpack(cfg config.Config, rel string, toFolder bool) (string, int, error) {
 	return outRelDir, count, nil
 }
 
-func extractZip(src, dstDir string) (int, error) {
+func extractZip(src, dstDir string, selected []string) (int, error) {
 	zr, err := zip.OpenReader(src)
 	if err != nil {
 		return 0, err
@@ -327,6 +355,9 @@ func extractZip(src, dstDir string) (int, error) {
 	defer zr.Close()
 	count := 0
 	for _, f := range zr.File {
+		if !shouldExtract(f.Name, selected) {
+			continue
+		}
 		dst, err := sec.JoinUnder(dstDir, f.Name)
 		if err != nil {
 			return count, fmt.Errorf("%s: %w", f.Name, err)
@@ -366,7 +397,7 @@ func extractZip(src, dstDir string) (int, error) {
 	return count, nil
 }
 
-func extractTar(src, dstDir string, useGzip bool) (int, error) {
+func extractTar(src, dstDir string, useGzip bool, selected []string) (int, error) {
 	f, err := os.Open(src)
 	if err != nil {
 		return 0, err
@@ -392,6 +423,9 @@ func extractTar(src, dstDir string, useGzip bool) (int, error) {
 			return count, err
 		}
 		if hdr.Name == "." || hdr.Name == "./" {
+			continue
+		}
+		if !shouldExtract(hdr.Name, selected) {
 			continue
 		}
 		dst, err := sec.JoinUnder(dstDir, hdr.Name)
