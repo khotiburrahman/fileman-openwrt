@@ -13,7 +13,7 @@
   --badge-bg: #e6edf3;
   --badge-fg: #161b22;
   --tok-comment: #8b949e;
-  --tok-string: #a5d6ff;
+  --tok-string: #7ee787;
   --tok-keyword: #ff7b72;
   --tok-number: #79c0ff;
   --tok-var: #ffa657;
@@ -35,7 +35,7 @@
   --badge-bg: #24292f;
   --badge-fg: #ffffff;
   --tok-comment: #6e7781;
-  --tok-string: #0a3069;
+  --tok-string: #116329;
   --tok-keyword: #cf222e;
   --tok-number: #0550ae;
   --tok-var: #953800;
@@ -252,6 +252,27 @@ button, input, select, textarea { font: inherit; color: inherit; }
   max-height: 50vh; overflow: auto;
 }
 .arc-list div { padding: 4px 0; border-bottom: 1px solid var(--border); word-break: break-all; }
+.arc-item {
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 6px 0; border-bottom: 1px solid var(--border);
+  cursor: pointer; word-break: break-all;
+}
+.arc-item input[type="checkbox"] {
+  width: 16px; height: 16px; margin-top: 2px;
+  flex: 0 0 auto; accent-color: var(--accent);
+}
+.diff-list {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px; line-height: 1.4;
+  max-height: 56vh; overflow: auto;
+  background: var(--bg); border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.diff-line {
+  white-space: pre; padding: 1px 8px; min-height: 1.4em;
+}
+.diff-add { background: rgba(46, 160, 67, 0.22); }
+.diff-del { background: rgba(248, 81, 73, 0.22); }
 .hit-list { max-height: 52vh; overflow: auto; }
 .hit-item {
   padding: 8px 4px; border-bottom: 1px solid var(--border); cursor: pointer;
