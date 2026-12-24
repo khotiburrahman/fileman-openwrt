@@ -75,6 +75,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/editor/backup", s.handleEditorBackup)
 	mux.HandleFunc("/api/v1/editor/backups", s.handleEditorBackups)
 	mux.HandleFunc("/api/v1/editor/restore", s.handleEditorRestore)
+	mux.HandleFunc("/api/v1/editor/diff", s.handleEditorDiff)
 
 	mux.HandleFunc("/api/v1/archive/pack", s.handleArchivePack)
 	mux.HandleFunc("/api/v1/archive/unpack", s.handleArchiveUnpack)
@@ -593,6 +594,24 @@ func (s *Server) handleEditorRestore(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (s *Server) handleEditorDiff(w http.ResponseWriter, r *http.Request) {
+	if !s.requireMethod(w, r, http.MethodGet) {
+		return
+	}
+	q := r.URL.Query()
+	lines, added, removed, err := editor.DiffBackup(s.store.Get(), q.Get("p"), q.Get("backup"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"lines":   lines,
+		"added":   added,
+		"removed": removed,
+	})
+}
+
 func (s *Server) handleArchivePack(w http.ResponseWriter, r *http.Request) {
 	if !s.requireMethod(w, r, http.MethodPost) {
 		return
@@ -620,14 +639,15 @@ func (s *Server) handleArchiveUnpack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Path     string `json:"path"`
-		ToFolder bool   `json:"to_folder"`
+		Path     string   `json:"path"`
+		ToFolder bool     `json:"to_folder"`
+		Selected []string `json:"selected"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	outDir, count, err := archive.Unpack(s.store.Get(), req.Path, req.ToFolder)
+	outDir, count, err := archive.Unpack(s.store.Get(), req.Path, req.ToFolder, req.Selected)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -905,7 +925,6 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		// Pertahankan listen agar tidak memutus koneksi aktif tanpa sengaja lewat UI kecuali dikirim eksplisit.
 		if strings.TrimSpace(patch.Listen) == "" {
 			patch.Listen = cur.Listen
 		}
