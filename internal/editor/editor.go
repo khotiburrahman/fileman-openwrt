@@ -75,8 +75,8 @@ func ReadLines(cfg config.Config, rel string, from, maxLines int) (ReadResult, e
 	if maxLines <= 0 {
 		maxLines = 400
 	}
-	if maxLines > 2000 {
-		maxLines = 2000
+	if maxLines > 20000 {
+		maxLines = 20000
 	}
 	endTarget := from + maxLines - 1
 
