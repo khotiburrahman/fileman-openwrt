@@ -1,8 +1,38 @@
 (function () {
-  const PAGE_LINES = 500;
+  const PAGE_LINES = 10000;
   const WRAP_KEY = 'fm_editor_wrap';
+  const HL_VP_THRESHOLD = 600;
+  const HL_BUF_ROWS = 100;
+  const HL_EDGE_ROWS = 25;
+
   let state = { path: '', from: 1, to: 0, total: 0, eol: 'LF', dirty: false, lang: '' };
   let onSavedCb = null;
+
+  let hlCache = {
+    text: '',
+    lines: [],
+    lang: '',
+    wrap: false,
+    width: 0,
+    cols: 48,
+    colsMeasured: false,
+    lineH: 16.675,
+    padTop: 10,
+    padBottom: 10,
+    cumRows: null,
+    totalRows: 0,
+    winStart: -1,
+    winEnd: -1,
+    winStartRow: 0,
+    winEndRow: 0,
+    beforeStr: null,
+    afterStr: null,
+    beforeNode: null,
+    midNode: null,
+    afterNode: null,
+    rafId: 0,
+    rafForce: false
+  };
 
   const $ = (id) => document.getElementById(id);
 
@@ -107,24 +137,178 @@
     return escHtml(m[0]);
   }
 
-  function renderHighlight() {
-    const pre = $('edHighlight');
-    const ta = $('edText');
-    if (!state.lang) {
-      ta.classList.remove('has-hl');
-      pre.hidden = true;
-      pre.innerHTML = '';
+  function resetHlCache() {
+    if (hlCache.rafId) {
+      cancelAnimationFrame(hlCache.rafId);
+      hlCache.rafId = 0;
+    }
+    hlCache.rafForce = false;
+    hlCache.text = '';
+    hlCache.lines = [];
+    hlCache.lang = '';
+    hlCache.width = 0;
+    hlCache.colsMeasured = false;
+    hlCache.cumRows = null;
+    hlCache.totalRows = 0;
+    hlCache.winStart = -1;
+    hlCache.winEnd = -1;
+    hlCache.winStartRow = 0;
+    hlCache.winEndRow = 0;
+    hlCache.beforeStr = null;
+    hlCache.afterStr = null;
+    hlCache.beforeNode = null;
+    hlCache.midNode = null;
+    hlCache.afterNode = null;
+  }
+
+  function ensureHlNodes(pre) {
+    if (
+      hlCache.beforeNode &&
+      hlCache.midNode &&
+      hlCache.afterNode &&
+      hlCache.beforeNode.parentNode === pre &&
+      hlCache.midNode.parentNode === pre &&
+      hlCache.afterNode.parentNode === pre
+    ) {
       return;
     }
-    pre.hidden = false;
-    ta.classList.add('has-hl');
-    const val = ta.value;
-    const re = state.lang === 'html' ? RE_HTML
-      : state.lang === 'bash' ? RE_BASH
-      : state.lang === 'php' ? RE_PHP
-      : state.lang === 'go' ? RE_GO
-      : state.lang === 'json' ? RE_JSON
-      : state.lang === 'conf' ? RE_CONF
+    pre.textContent = '';
+    hlCache.beforeNode = document.createTextNode('');
+    hlCache.midNode = document.createElement('span');
+    hlCache.afterNode = document.createTextNode('');
+    pre.appendChild(hlCache.beforeNode);
+    pre.appendChild(hlCache.midNode);
+    pre.appendChild(hlCache.afterNode);
+    hlCache.beforeStr = '';
+    hlCache.afterStr = '';
+  }
+
+  function getCharWidth(ta, cs) {
+    const probe = document.createElement('span');
+    probe.textContent = 'MMMMMMMMMM';
+    probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;white-space:pre;left:-9999px;top:0;padding:0;border:0;margin:0;';
+    probe.style.fontFamily = cs.fontFamily;
+    probe.style.fontSize = cs.fontSize;
+    probe.style.fontWeight = cs.fontWeight;
+    probe.style.fontStyle = cs.fontStyle;
+    probe.style.letterSpacing = cs.letterSpacing;
+    ta.parentNode.appendChild(probe);
+    const w = probe.getBoundingClientRect().width / 10;
+    ta.parentNode.removeChild(probe);
+    return w > 0 ? w : 7;
+  }
+
+  function estLineRows(line, cols) {
+    if (line.length <= cols && line.indexOf('\t') === -1) return 1;
+    let rows = 1;
+    let col = 0;
+    let i = 0;
+    const n = line.length;
+    while (i < n) {
+      const ch = line.charCodeAt(i);
+      if (ch === 9) {
+        const step = 2 - (col % 2);
+        if (col + step > cols) {
+          rows++;
+          col = step;
+        } else {
+          col += step;
+        }
+        i++;
+      } else if (ch === 32) {
+        col++;
+        if (col > cols) {
+          rows++;
+          col = 1;
+        }
+        i++;
+      } else {
+        let j = i + 1;
+        while (j < n && line.charCodeAt(j) !== 32 && line.charCodeAt(j) !== 9) j++;
+        const wlen = j - i;
+        if (col > 0 && col + wlen > cols) {
+          rows++;
+          col = 0;
+        }
+        if (wlen > cols) {
+          rows += Math.floor((wlen - 1) / cols);
+          col = ((wlen - 1) % cols) + 1;
+        } else {
+          col += wlen;
+        }
+        i = j;
+      }
+    }
+    return rows;
+  }
+
+  function findLineByRow(cum, targetRow) {
+    let lo = 0;
+    let hi = cum.length - 2;
+    if (hi <= 0 || targetRow <= 0) return 0;
+    const total = cum[cum.length - 1];
+    if (targetRow >= total) return hi;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (cum[mid] <= targetRow) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  }
+
+  function rebuildMetrics(ta, val, isWrap) {
+    const textChanged = val !== hlCache.text;
+    if (textChanged) {
+      hlCache.text = val;
+      hlCache.lines = val.split('\n');
+    }
+    const cs = getComputedStyle(ta);
+    const fontSize = parseFloat(cs.fontSize) || 11.5;
+    const lh = parseFloat(cs.lineHeight);
+    hlCache.lineH = lh > 0 ? lh : fontSize * 1.45;
+    hlCache.padTop = parseFloat(cs.paddingTop) || 0;
+    hlCache.padBottom = parseFloat(cs.paddingBottom) || 0;
+    const padLeft = parseFloat(cs.paddingLeft) || 0;
+    const padRight = parseFloat(cs.paddingRight) || 0;
+    const width = ta.clientWidth;
+    const wrapChanged = isWrap !== hlCache.wrap;
+    const widthChanged = width > 0 && Math.abs(width - hlCache.width) > 1;
+
+    if (isWrap && (textChanged || wrapChanged || widthChanged || !hlCache.cumRows)) {
+      if (width > 0 && (widthChanged || wrapChanged || !hlCache.colsMeasured)) {
+        const cw = getCharWidth(ta, cs);
+        const innerW = Math.max(40, width - padLeft - padRight);
+        hlCache.cols = Math.max(10, Math.floor(innerW / cw));
+        hlCache.width = width;
+        hlCache.colsMeasured = true;
+      }
+      const lines = hlCache.lines;
+      const n = lines.length;
+      const cum = new Int32Array(n + 1);
+      const cols = hlCache.cols;
+      let acc = 0;
+      for (let i = 0; i < n; i++) {
+        cum[i] = acc;
+        acc += estLineRows(lines[i], cols);
+      }
+      cum[n] = acc;
+      hlCache.cumRows = cum;
+      hlCache.totalRows = acc;
+    } else if (!isWrap) {
+      hlCache.cumRows = null;
+      hlCache.totalRows = hlCache.lines.length;
+      if (width > 0) hlCache.width = width;
+    }
+    hlCache.wrap = isWrap;
+  }
+
+  function highlightText(val, lang) {
+    const re = lang === 'html' ? RE_HTML
+      : lang === 'bash' ? RE_BASH
+      : lang === 'php' ? RE_PHP
+      : lang === 'go' ? RE_GO
+      : lang === 'json' ? RE_JSON
+      : lang === 'conf' ? RE_CONF
       : RE_JS;
     const parts = [];
     let last = 0;
@@ -132,28 +316,144 @@
     let m;
     while ((m = re.exec(val)) !== null) {
       if (m.index > last) parts.push(escHtml(val.slice(last, m.index)));
-      parts.push(colorToken(m, state.lang));
+      parts.push(colorToken(m, lang));
       if (m[0].length === 0) re.lastIndex++;
       last = re.lastIndex;
     }
     if (last < val.length) parts.push(escHtml(val.slice(last)));
-    if (val.endsWith('\n')) parts.push('\n');
-    pre.innerHTML = parts.join('');
-    syncScroll();
+    return parts.join('');
   }
 
-  function syncScroll() {
+  function scheduleHighlight(force) {
+    if (force) hlCache.rafForce = true;
+    if (hlCache.rafId) return;
+    hlCache.rafId = requestAnimationFrame(() => {
+      const f = hlCache.rafForce;
+      hlCache.rafId = 0;
+      hlCache.rafForce = false;
+      renderHighlight(f);
+    });
+  }
+
+  function renderHighlight(force) {
+    const pre = $('edHighlight');
+    const ta = $('edText');
+    if (!state.lang) {
+      ta.classList.remove('has-hl');
+      pre.hidden = true;
+      pre.innerHTML = '';
+      resetHlCache();
+      return;
+    }
+    pre.hidden = false;
+    ta.classList.add('has-hl');
+    ensureHlNodes(pre);
+
+    const val = ta.value;
+    const isWrap = ta.classList.contains('wrap');
+    const needRebuild = force || val !== hlCache.text || state.lang !== hlCache.lang || isWrap !== hlCache.wrap;
+    if (needRebuild) {
+      rebuildMetrics(ta, val, isWrap);
+      hlCache.lang = state.lang;
+    }
+
+    const lines = hlCache.lines;
+    const n = lines.length;
+    const lineH = hlCache.lineH;
+    const padTop = hlCache.padTop;
+    const padBottom = hlCache.padBottom;
+    const totalRows = hlCache.totalRows;
+
+    let start = 0;
+    let end = n;
+    let visStartRow = 0;
+    let visEndRow = totalRows;
+
+    if (n > HL_VP_THRESHOLD) {
+      const viewH = ta.clientHeight > 0 ? ta.clientHeight : 800;
+      const contentH = Math.max(lineH, ta.scrollHeight - padTop - padBottom);
+      const approxActualRows = contentH / lineH;
+      const ratio = (approxActualRows > 0 && totalRows > 0 && ta.scrollHeight > 0)
+        ? (totalRows / approxActualRows)
+        : 1;
+      const rawTopRow = Math.max(0, (ta.scrollTop - padTop) / lineH);
+      const rawBotRow = Math.max(rawTopRow + 1, (ta.scrollTop - padTop + viewH) / lineH);
+      visStartRow = Math.max(0, Math.floor(rawTopRow * ratio));
+      visEndRow = Math.min(totalRows, Math.ceil(rawBotRow * ratio));
+
+      if (
+        !needRebuild &&
+        hlCache.winStart >= 0 &&
+        visStartRow >= (hlCache.winStart === 0 ? 0 : hlCache.winStartRow + HL_EDGE_ROWS) &&
+        visEndRow <= (hlCache.winEnd === n ? totalRows : hlCache.winEndRow - HL_EDGE_ROWS)
+      ) {
+        syncScrollPos();
+        return;
+      }
+
+      const bufStartRow = Math.max(0, visStartRow - HL_BUF_ROWS);
+      const bufEndRow = Math.min(totalRows, visEndRow + HL_BUF_ROWS);
+      if (isWrap && hlCache.cumRows) {
+        start = findLineByRow(hlCache.cumRows, bufStartRow);
+        end = Math.min(n, findLineByRow(hlCache.cumRows, bufEndRow) + 1);
+        hlCache.winStartRow = hlCache.cumRows[start];
+        hlCache.winEndRow = hlCache.cumRows[end];
+      } else {
+        start = Math.max(0, Math.floor(bufStartRow));
+        end = Math.min(n, Math.ceil(bufEndRow) + 1);
+        hlCache.winStartRow = start;
+        hlCache.winEndRow = end;
+      }
+    } else {
+      hlCache.winStartRow = 0;
+      hlCache.winEndRow = totalRows;
+    }
+
+    const beforeStr = start > 0 ? lines.slice(0, start).join('\n') + '\n' : '';
+    const midRaw = lines.slice(start, end).join('\n') + (end < n ? '\n' : '');
+    const afterRaw = end < n ? lines.slice(end).join('\n') : '';
+    const trailingExtra = val.endsWith('\n') ? '\n' : '';
+
+    const nextBefore = beforeStr;
+    const nextAfter = end < n ? afterRaw + trailingExtra : '';
+    const midSuffix = end >= n ? trailingExtra : '';
+
+    if (hlCache.beforeStr !== nextBefore) {
+      hlCache.beforeNode.nodeValue = nextBefore;
+      hlCache.beforeStr = nextBefore;
+    }
+    hlCache.midNode.innerHTML = highlightText(midRaw, state.lang) + midSuffix;
+    if (hlCache.afterStr !== nextAfter) {
+      hlCache.afterNode.nodeValue = nextAfter;
+      hlCache.afterStr = nextAfter;
+    }
+
+    hlCache.winStart = start;
+    hlCache.winEnd = end;
+    syncScrollPos();
+  }
+
+  function syncScrollPos() {
     const ta = $('edText');
     const pre = $('edHighlight');
     pre.scrollTop = ta.scrollTop;
     pre.scrollLeft = ta.scrollLeft;
   }
 
+  function syncScroll() {
+    syncScrollPos();
+    if (state.lang && hlCache.lines.length > HL_VP_THRESHOLD) {
+      scheduleHighlight(false);
+    }
+  }
+
   function applyWrap(enabled) {
     $('edWrap').checked = !!enabled;
     $('edText').classList.toggle('wrap', !!enabled);
     $('edHighlight').classList.toggle('wrap', !!enabled);
-    syncScroll();
+    hlCache.colsMeasured = false;
+    if (state.lang) renderHighlight(true);
+    else syncScrollPos();
   }
 
   function init(onSaved) {
@@ -179,7 +479,7 @@
     $('edText').addEventListener('input', () => {
       state.dirty = true;
       updateMeta();
-      renderHighlight();
+      scheduleHighlight(true);
     });
     $('edText').addEventListener('scroll', syncScroll, { passive: true });
     $('edPrev').addEventListener('click', () => {
@@ -190,6 +490,11 @@
       if (state.dirty && !confirm('Perubahan belum disimpan. Lanjut?')) return;
       loadRange(state.to + 1);
     });
+    window.addEventListener('resize', () => {
+      if ($('editorOverlay').hidden || !state.lang) return;
+      if (hlCache.wrap) hlCache.colsMeasured = false;
+      scheduleHighlight(true);
+    }, { passive: true });
   }
 
   async function open(filePath) {
@@ -200,6 +505,10 @@
     const ok = await loadRange(1);
     if (ok) {
       $('editorOverlay').hidden = false;
+      if (state.lang) {
+        hlCache.colsMeasured = false;
+        scheduleHighlight(true);
+      }
       if (window.FM && window.FM.pushEditorState) window.FM.pushEditorState();
       const qp = new URLSearchParams(location.search).get('find');
       if (qp) {
@@ -229,11 +538,12 @@
     state.dirty = false;
     const txt = data.text || '';
     state.lang = detectLang(state.path, txt);
+    resetHlCache();
     $('edText').value = txt;
     $('edText').scrollTop = 0;
     $('edText').scrollLeft = 0;
-    renderHighlight();
-    const paged = state.total > PAGE_LINES;
+    renderHighlight(true);
+    const paged = state.total > PAGE_LINES || state.from > 1 || state.to < state.total;
     $('edPager').hidden = !paged;
     $('edPrev').disabled = state.from <= 1;
     $('edNext').disabled = state.to >= state.total;
@@ -249,7 +559,7 @@
   }
 
   async function doSave() {
-    const isPaged = state.total > PAGE_LINES;
+    const isPaged = state.total > PAGE_LINES || state.from > 1 || state.to < state.total;
     const payload = {
       path: state.path,
       mode: isPaged ? 'range' : 'full',
@@ -322,6 +632,9 @@
         for (let i = 0; i < idx && i < lines.length; i++) pos += lines[i].length + 1;
         $('edText').focus();
         $('edText').setSelectionRange(pos, pos + (lines[idx] ? lines[idx].length : 0));
+        if (state.lang && hlCache.lines.length > HL_VP_THRESHOLD) {
+          scheduleHighlight(false);
+        }
       });
       box.appendChild(el);
     }
@@ -334,6 +647,7 @@
       }
       return;
     }
+    resetHlCache();
     $('editorOverlay').hidden = true;
     $('edText').value = '';
     $('edHighlight').innerHTML = '';
