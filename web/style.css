@@ -83,6 +83,21 @@ button, input, select, textarea { font: inherit; color: inherit; }
   color: var(--fg);
   border-color: var(--border);
 }
+.icon-btn-ghost {
+  width: 34px;
+  background: transparent;
+  border-color: transparent;
+  color: #c9d1d9;
+}
+[data-theme="light"] .icon-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: #e6edf3;
+}
+.icon-btn-ghost:active {
+  background: rgba(255,255,255,.15);
+  color: #fff;
+}
 
 .subbar {
   position: sticky; top: 53px; z-index: 15;

@@ -73,6 +73,39 @@
     toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
   }
 
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text);
+    }
+    return new Promise((resolve, reject) => {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0';
+        document.body.appendChild(ta);
+        ta.select();
+        ta.setSelectionRange(0, text.length);
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        if (ok) resolve();
+        else reject(new Error('Gagal menyalin'));
+      } catch (e) {
+        reject(e);
+      }
+    });
+  }
+
+  async function copyCurrentPath() {
+    const fullPath = '/' + String(st.path || '').replace(/^\/+/, '');
+    try {
+      await copyText(fullPath);
+      toast('Path disalin: ' + fullPath);
+    } catch (e) {
+      toast('Gagal menyalin path');
+    }
+  }
+
   function fmtSize(n) {
     if (!n || n < 0) return '0 B';
     const u = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -1420,6 +1453,7 @@
     } catch (_) {}
 
     $('backdrop').onclick = closeOverlays;
+    $('btnCopyPath').onclick = copyCurrentPath;
     $('btnGlobalMenu').onclick = openGlobalSheet;
     $('btnSort').onclick = openSortSheet;
     $('btnSelectAll').onclick = selectAll;
